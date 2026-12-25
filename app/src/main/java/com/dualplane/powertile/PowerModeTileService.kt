@@ -15,7 +15,7 @@ class PowerModeTileService : TileService() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var listening = false
 
-    private val pollRunnable = object : Runnable {
+    private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!listening) return
             io.execute {
