@@ -129,8 +129,7 @@ object PowerEngine {
         val line = "[$ts] $msg"
         val prev = prefs(c).getString(K_LOG, "") ?: ""
         val lines = (if (prev.isBlank()) listOf(line) else prev.lines() + line).takeLast(45)
-        prefs(c).edit().putString(K_LOG, lines.joinToString("
-")).apply()
+        prefs(c).edit().putString(K_LOG, lines.joinToString("\n")).apply()
     }
 
     fun getLog(c: Context): String = prefs(c).getString(K_LOG, "") ?: ""
