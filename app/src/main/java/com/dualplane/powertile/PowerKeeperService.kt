@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import kotlin.math.abs
 
@@ -23,6 +24,25 @@ class PowerKeeperService : Service() {
     private val relockTimestamps = ArrayDeque<Long>()
     private var lastHealAtMs = 0L
     private var unpluggedSinceMs = 0L
+    private var wiredWakeLock: PowerManager.WakeLock? = null
+
+    private fun updateWiredWakeLock(plugged: Boolean) {
+        if (plugged) {
+            if (wiredWakeLock == null) {
+                val pm = getSystemService(PowerManager::class.java)
+                wiredWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PowerTile:WiredGuard").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wiredWakeLock?.isHeld == false) {
+                runCatching { wiredWakeLock?.acquire(60 * 60 * 1000L) }
+            }
+        } else {
+            if (wiredWakeLock?.isHeld == true) {
+                runCatching { wiredWakeLock?.release() }
+            }
+        }
+    }
 
     private lateinit var observer: ContentObserver
 
@@ -78,11 +98,13 @@ class PowerKeeperService : Service() {
         val st = PowerEngine.sample(this, autoHealUnplugged = false)
         val now = System.currentTimeMillis()
 
-        // 3s PPS disconnect debounce before restoring 45W on unplug
+        updateWiredWakeLock(st.plugged)
+
+        // 3s PPS disconnect debounce before restoring 45W + Stage B snapshot on unplug
         if (!st.plugged) {
             if (unpluggedSinceMs == 0L) unpluggedSinceMs = now
             if (PowerEngine.isRestoreOnUnplug(this) && now - unpluggedSinceMs >= 3000L) {
-                if (st.passThroughFlag == 1) {
+                if (st.passThroughFlag == 1 || PowerEngine.isStageBActive(this)) {
                     PowerEngine.applyMode(this, PowerMode.FAST_45W, "unplug-restore")
                 }
                 stopSelf()
@@ -90,6 +112,19 @@ class PowerKeeperService : Service() {
             return
         } else {
             unpluggedSinceMs = 0L
+        }
+
+        // Opt-in Thermal Shield (45.0C auto-engage, 44.5C release hysteresis)
+        if (PowerEngine.isThermalShieldEnabled(this)) {
+            if (st.tempC >= 45.0f && st.levelPct > 20) {
+                if (!PowerEngine.isThermalShieldActive(this) || st.passThroughFlag == 0) {
+                    PowerEngine.setThermalShieldActive(this, true)
+                    PowerEngine.applyMode(this, PowerMode.BYPASS_PPS, "thermal-%.1fC".format(st.tempC))
+                }
+            } else if (PowerEngine.isThermalShieldActive(this) && st.tempC <= 44.5f) {
+                PowerEngine.setThermalShieldActive(this, false)
+                PowerEngine.log(this, "THERMAL SHIELD cooled (%.1f\u00B0C)".format(st.tempC))
+            }
         }
 
         // Automation: Auto-bypass at threshold & Hard charge ceiling
@@ -117,6 +152,7 @@ class PowerKeeperService : Service() {
             }
             if (relockTimestamps.size < 5) {
                 relockTimestamps.addLast(now)
+                PowerEngine.markSelfWrite()
                 if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
                     val count = PowerEngine.incBlockedResets(this)
                     PowerEngine.log(this, "ANTI-SHIFT blocked reset #$count ($source)")
@@ -126,11 +162,16 @@ class PowerKeeperService : Service() {
             }
         }
 
-        // Bounded 0 -> 4s -> 1 PMIC dropout auto-heal (max once per 90s)
-        if (desired == PowerMode.BYPASS_PPS && st.passThroughFlag == 1 && !st.pmicBypassConfirmed &&
-            abs(st.watts) > 5.0f && PowerEngine.isAutoHealEnabled(this) && (now - lastHealAtMs > 90_000L)
-        ) {
+        // Separate Weak-Adapter drain (<-300mA -> NEVER false-rekick) from Still-Charging desync (>+80mA)
+        if (desired == PowerMode.BYPASS_PPS && st.weakAdapterDrain) {
+            updateNotification("Weak adapter (%.0f mA) \u00B7 %.1f\u00B0C \u00B7 %d%%".format(st.currentMa, st.tempC, st.levelPct))
+            return
+        }
+        if (desired == PowerMode.BYPASS_PPS && st.stillChargingDesync && PowerEngine.isAutoHealEnabled(this) && (now - lastHealAtMs > 25_000L)) {
             lastHealAtMs = now
+            if (PowerEngine.isStageBEnabled(this) && st.hasWriteSecureSettings && !st.stageBActive && st.levelPct >= 25) {
+                PowerEngine.activateStageB(this, st.levelPct, "desync-escalate")
+            }
             runToggleHeal()
             return
         }
@@ -140,9 +181,11 @@ class PowerKeeperService : Service() {
 
     private fun runToggleHeal() {
         PowerEngine.log(this, "PMIC AUTO-HEAL start (0 \u2192 4s \u2192 1)")
+        PowerEngine.markSelfWrite()
         PowerEngine.bridge(this).writeSystemInt("pass_through", 0)
         workerHandler.postDelayed({
             if (PowerEngine.getDesiredMode(this) == PowerMode.BYPASS_PPS) {
+                PowerEngine.markSelfWrite()
                 if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
                     val heals = PowerEngine.incHealCount(this)
                     PowerEngine.log(this, "PMIC AUTO-HEAL complete (#$heals)")
@@ -181,6 +224,7 @@ class PowerKeeperService : Service() {
     override fun onDestroy() {
         workerHandler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(observer) }
+        updateWiredWakeLock(false)
         workerThread.quitSafely()
         super.onDestroy()
     }
@@ -197,7 +241,8 @@ class PowerKeeperService : Service() {
             val needKeeper = plugged && (
                 mode == PowerMode.BYPASS_PPS ||
                     PowerEngine.isAutoBypassEnabled(context) ||
-                    PowerEngine.isHardCapEnabled(context)
+                    PowerEngine.isHardCapEnabled(context) ||
+                    PowerEngine.isThermalShieldEnabled(context)
                 )
             if (needKeeper) {
                 runCatching { context.startForegroundService(Intent(context, PowerKeeperService::class.java)) }

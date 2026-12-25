@@ -12,8 +12,8 @@ android {
         minSdk = 26
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 22
-        versionCode = 600
-        versionName = "6.0.0"
+        versionCode = 630
+        versionName = "6.3.0"
     }
 
     signingConfigs {

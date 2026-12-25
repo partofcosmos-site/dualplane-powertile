@@ -1,9 +1,12 @@
 package com.dualplane.powertile.helper
 
 import android.app.Service
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import com.dualplane.powertile.bridge.IPowerBridge
@@ -33,53 +36,101 @@ class PowerBridgeService : Service() {
         }
     }
 
+    private fun writeSystemLadder(key: String, value: Int): Boolean {
+        val s1 = runCatching { Settings.System.putInt(contentResolver, key, value) }.getOrDefault(false)
+        if (s1 && runCatching { Settings.System.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)) {
+            return true
+        }
+        runCatching {
+            val extras = Bundle().apply { putString("value", value.toString()) }
+            contentResolver.call(Uri.parse("content://settings/system"), "PUT_system", key, extras)
+        }
+        if (runCatching { Settings.System.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)) {
+            return true
+        }
+        runCatching {
+            val cv = ContentValues().apply {
+                put("name", key)
+                put("value", value.toString())
+            }
+            contentResolver.insert(Settings.System.CONTENT_URI, cv)
+        }
+        return runCatching { Settings.System.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)
+    }
+
+    private fun writeGlobalLadder(key: String, value: Int): Boolean {
+        val s1 = runCatching { Settings.Global.putInt(contentResolver, key, value) }.getOrDefault(false)
+        if (s1 && runCatching { Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)) {
+            return true
+        }
+        runCatching {
+            val extras = Bundle().apply { putString("value", value.toString()) }
+            contentResolver.call(Uri.parse("content://settings/global"), "PUT_global", key, extras)
+        }
+        if (runCatching { Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)) {
+            return true
+        }
+        runCatching {
+            val cv = ContentValues().apply {
+                put("name", key)
+                put("value", value.toString())
+            }
+            contentResolver.insert(Settings.Global.CONTENT_URI, cv)
+        }
+        return runCatching { Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) == value }.getOrDefault(false)
+    }
+
     private val binder = object : IPowerBridge.Stub() {
         override fun ping(): Int {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
-            return 600
+            return 630
         }
 
         override fun writeSystemInt(key: String?, value: Int): Boolean {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
             if (key == null || key !in allowedSystemKeys) return false
+            val token = Binder.clearCallingIdentity()
             return try {
-                val ok = Settings.System.putInt(contentResolver, key, value)
-                if (!ok) return false
-                Settings.System.getInt(contentResolver, key, Int.MIN_VALUE) == value
-            } catch (_: Throwable) {
-                false
+                writeSystemLadder(key, value)
+            } finally {
+                Binder.restoreCallingIdentity(token)
             }
         }
 
         override fun readSystemInt(key: String?, defaultValue: Int): Int {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
             if (key == null || key !in allowedSystemKeys) return defaultValue
+            val token = Binder.clearCallingIdentity()
             return try {
                 Settings.System.getInt(contentResolver, key, defaultValue)
             } catch (_: Throwable) {
                 defaultValue
+            } finally {
+                Binder.restoreCallingIdentity(token)
             }
         }
 
         override fun writeGlobalInt(key: String?, value: Int): Boolean {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
             if (key == null || key !in allowedGlobalKeys) return false
+            val token = Binder.clearCallingIdentity()
             return try {
-                val ok = Settings.Global.putInt(contentResolver, key, value)
-                if (!ok) return false
-                Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) == value
-            } catch (_: Throwable) {
-                false
+                writeGlobalLadder(key, value)
+            } finally {
+                Binder.restoreCallingIdentity(token)
             }
         }
 
         override fun readGlobalInt(key: String?, defaultValue: Int): Int {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
             if (key == null || key !in allowedGlobalKeys) return defaultValue
+            val token = Binder.clearCallingIdentity()
             return try {
                 Settings.Global.getInt(contentResolver, key, defaultValue)
             } catch (_: Throwable) {
                 defaultValue
+            } finally {
+                Binder.restoreCallingIdentity(token)
             }
         }
     }

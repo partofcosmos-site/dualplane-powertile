@@ -52,6 +52,9 @@ class PowerBridgeClient(context: Context) {
         }
     }
 
+    fun hasWriteSecureSettings(): Boolean =
+        appContext.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+
     fun isHelperInstalled(): Boolean = try {
         appContext.packageManager.getPackageInfo("com.dualplane.powertile.helper", 0)
         true
@@ -101,7 +104,7 @@ class PowerBridgeClient(context: Context) {
 
     fun activeBackend(): BridgeBackend {
         if (ensureBound(600L)) {
-            if (runCatching { bridgeRef.get()?.ping() == 600 }.getOrDefault(false)) {
+            if (runCatching { (bridgeRef.get()?.ping() ?: 0) >= 600 }.getOrDefault(false)) {
                 return BridgeBackend.HELPER_AIDL
             }
         }

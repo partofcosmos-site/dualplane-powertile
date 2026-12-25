@@ -244,7 +244,7 @@ private fun PowerConsoleScreen(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "v6.2 \u00B7 ${state.bridgeBackend.label}",
+                    text = "v6.3 \u00B7 ${state.bridgeBackend.label}",
                     style = ObsidianTokens.MonoCaption,
                     color = if (bridgeOk) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
                 )
@@ -448,11 +448,32 @@ private fun PowerConsoleScreen(
             HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
             ToggleRow(
                 title = "Restore 45W on unplug",
-                subtitle = "Safely exits bypass after 3s disconnect debounce",
+                subtitle = "Safely exits bypass + Stage B snapshot after 3s debounce",
                 checked = state.restoreOnUnplug,
                 accent = ObsidianTokens.AerospaceOrange
             ) {
                 PowerEngine.setRestoreOnUnplug(context, it)
+                refreshAsync()
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Universal Stage B bypass",
+                subtitle = "All-charger fallback via Battery Protection \u00B7 WSS: ${if (state.hasWriteSecureSettings) "READY" else "GRANT VIA ADB"}",
+                checked = state.stageBEnabled,
+                accent = ObsidianTokens.PhosphorGreen
+            ) {
+                PowerEngine.setStageBEnabled(context, it)
+                refreshAsync()
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Thermal shield (45\u00B0C)",
+                subtitle = "Warns at 43\u00B0C \u00B7 auto-engages bypass at 45\u00B0C (0.5\u00B0C hysteresis)",
+                checked = state.thermalShieldEnabled,
+                accent = ObsidianTokens.CollimatedAmber
+            ) {
+                PowerEngine.setThermalShieldEnabled(context, it)
+                PowerKeeperService.sync(context, state.mode, state.plugged)
                 refreshAsync()
             }
         }

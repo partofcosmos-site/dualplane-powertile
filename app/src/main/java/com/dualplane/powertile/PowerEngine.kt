@@ -46,7 +46,15 @@ data class PowerState(
     val floorGuardPct: Int = 0,
     val statusLine: String = "STANDBY",
     val conflictWarning: String? = null,
-    val hasProtectConflict: Boolean = false
+    val hasProtectConflict: Boolean = false,
+    val stageBEnabled: Boolean = true,
+    val stageBActive: Boolean = false,
+    val thermalShieldEnabled: Boolean = false,
+    val thermalShieldActive: Boolean = false,
+    val chargeCounterFlat: Boolean = false,
+    val weakAdapterDrain: Boolean = false,
+    val stillChargingDesync: Boolean = false,
+    val hasWriteSecureSettings: Boolean = false
 )
 
 object PowerEngine {
@@ -64,7 +72,19 @@ object PowerEngine {
     private const val K_HARD_CAP_PCT = "hard_cap_pct"
     private const val K_HARD_CAP_LATCH = "hard_cap_latch"
     private const val K_FLOOR_PCT = "floor_guard_pct"
+    private const val K_STAGE_B_EN = "stage_b_en"
+    private const val K_STAGE_B_ACTIVE = "stage_b_active"
+    private const val K_SNAP_SAVED = "stage_b_snap_saved"
+    private const val K_SNAP_PB = "stage_b_snap_pb"
+    private const val K_SNAP_BPT = "stage_b_snap_bpt"
+    private const val K_THERMAL_EN = "thermal_shield_en"
+    private const val K_THERMAL_ACTIVE = "thermal_shield_active"
     private const val K_LOG = "engine_log"
+
+    @Volatile
+    var lastSelfWriteMs: Long = 0L
+
+    private val ccSamples = ArrayDeque<Pair<Long, Int>>()
 
     private const val MISC_BYPASS_MASK = 0x2000000 or 0x1000000
 
@@ -133,6 +153,74 @@ object PowerEngine {
         prefs(c).edit().putString(K_LOG, lines.joinToString("\n")).apply()
     }
 
+    fun isStageBEnabled(c: Context): Boolean = prefs(c).getBoolean(K_STAGE_B_EN, true)
+    fun setStageBEnabled(c: Context, v: Boolean) = prefs(c).edit().putBoolean(K_STAGE_B_EN, v).apply()
+    fun isStageBActive(c: Context): Boolean = prefs(c).getBoolean(K_STAGE_B_ACTIVE, false)
+    fun isThermalShieldEnabled(c: Context): Boolean = prefs(c).getBoolean(K_THERMAL_EN, false)
+    fun setThermalShieldEnabled(c: Context, v: Boolean) = prefs(c).edit().putBoolean(K_THERMAL_EN, v).apply()
+    fun isThermalShieldActive(c: Context): Boolean = prefs(c).getBoolean(K_THERMAL_ACTIVE, false)
+    fun setThermalShieldActive(c: Context, v: Boolean) = prefs(c).edit().putBoolean(K_THERMAL_ACTIVE, v).apply()
+
+    fun markSelfWrite() {
+        lastSelfWriteMs = System.currentTimeMillis()
+    }
+
+    fun activateStageB(context: Context, levelPct: Int, reason: String): Boolean {
+        val client = bridge(context)
+        val p = prefs(context)
+        if (!p.getBoolean(K_SNAP_SAVED, false)) {
+            val origPb = client.readGlobalInt("protect_battery", 0)
+            val origBpt = client.readGlobalInt("battery_protection_threshold", 80)
+            p.edit()
+                .putBoolean(K_SNAP_SAVED, true)
+                .putInt(K_SNAP_PB, origPb)
+                .putInt(K_SNAP_BPT, origBpt)
+                .apply()
+        }
+        val targetThreshold = levelPct.coerceIn(25, 95)
+        markSelfWrite()
+        val okPb = client.writeGlobalInt("protect_battery", 1)
+        val okBpt = client.writeGlobalInt("battery_protection_threshold", targetThreshold)
+        val ok = okPb && okBpt
+        if (ok) {
+            p.edit().putBoolean(K_STAGE_B_ACTIVE, true).apply()
+        }
+        log(context, "STAGE-B ($reason) threshold=$targetThreshold% \u2192 ${if (ok) "OK" else "FAIL (need WSS)"}")
+        return ok
+    }
+
+    fun deactivateStageBIfSnapshotted(context: Context, reason: String = "restore") {
+        val p = prefs(context)
+        if (!p.getBoolean(K_SNAP_SAVED, false) && !p.getBoolean(K_STAGE_B_ACTIVE, false)) return
+        val client = bridge(context)
+        val origPb = p.getInt(K_SNAP_PB, 0)
+        val origBpt = p.getInt(K_SNAP_BPT, 80)
+        markSelfWrite()
+        client.writeGlobalInt("protect_battery", origPb)
+        client.writeGlobalInt("battery_protection_threshold", origBpt)
+        p.edit()
+            .putBoolean(K_STAGE_B_ACTIVE, false)
+            .putBoolean(K_SNAP_SAVED, false)
+            .apply()
+        log(context, "STAGE-B RESTORE ($reason) pb=$origPb bpt=$origBpt%")
+    }
+
+    private fun recordChargeCounterAndCheckFlat(nowMs: Long, chargeCounterUah: Int, signedMa: Float): Boolean {
+        if (chargeCounterUah <= 0) return false
+        synchronized(ccSamples) {
+            ccSamples.addLast(nowMs to chargeCounterUah)
+            while (ccSamples.size > 60 || (ccSamples.isNotEmpty() && nowMs - ccSamples.first().first > 300_000L)) {
+                ccSamples.removeFirst()
+            }
+            val first = ccSamples.firstOrNull() ?: return false
+            val dtSec = (nowMs - first.first) / 1000.0
+            if (dtSec < 60.0) return false
+            val deltaUah = chargeCounterUah - first.second
+            val impliedMa = (deltaUah * 3.6) / dtSec
+            return kotlin.math.abs(impliedMa) <= 85.0 && kotlin.math.abs(signedMa) <= 120f
+        }
+    }
+
     fun getLog(c: Context): String = prefs(c).getString(K_LOG, "") ?: ""
     fun clearLog(c: Context) = prefs(c).edit().remove(K_LOG).apply()
 
@@ -141,6 +229,9 @@ object PowerEngine {
         setDesiredMode(context, mode)
         val ok = when (mode) {
             PowerMode.FAST_45W -> {
+                markSelfWrite()
+                deactivateStageBIfSnapshotted(context, reason)
+                setThermalShieldActive(context, false)
                 val p0 = client.writeSystemInt("pass_through", 0)
                 val s1 = client.writeSystemInt("super_fast_charging", 1)
                 val a1 = client.writeSystemInt("adaptive_fast_charging", 1)
@@ -148,11 +239,21 @@ object PowerEngine {
                 p0 && (s1 || a1)
             }
             PowerMode.BYPASS_PPS -> {
-                client.writeSystemInt("super_fast_charging", 1)
-                client.writeSystemInt("adaptive_fast_charging", 1)
+                markSelfWrite()
+                val prevSfc = client.readSystemInt("super_fast_charging", 1)
+                val prevAfc = client.readSystemInt("adaptive_fast_charging", 1)
+                if (prevSfc == 0) client.writeSystemInt("super_fast_charging", 1)
+                if (prevAfc == 0) client.writeSystemInt("adaptive_fast_charging", 1)
+                if (prevSfc == 0 || prevAfc == 0) {
+                    runCatching { Thread.sleep(450L) }
+                }
+                markSelfWrite()
                 client.writeSystemInt("pass_through", 1)
             }
             PowerMode.ECO_15W -> {
+                markSelfWrite()
+                deactivateStageBIfSnapshotted(context, reason)
+                setThermalShieldActive(context, false)
                 val p0 = client.writeSystemInt("pass_through", 0)
                 client.writeSystemInt("super_fast_charging", 0)
                 client.writeSystemInt("adaptive_fast_charging", 1)
@@ -220,43 +321,70 @@ object PowerEngine {
         val afc = client.readSystemInt("adaptive_fast_charging", 1)
         val protectGlobal = client.readGlobalInt("protect_battery", 0)
 
-        if (autoHealUnplugged && isRestoreOnUnplug(context) && !plugged && passThrough == 1) {
-            if (client.writeSystemInt("pass_through", 0)) {
+        if (autoHealUnplugged && isRestoreOnUnplug(context) && !plugged && (passThrough == 1 || isStageBActive(context))) {
+            markSelfWrite()
+            deactivateStageBIfSnapshotted(context, "unplug-autoheal")
+            if (passThrough == 1 && client.writeSystemInt("pass_through", 0)) {
                 passThrough = 0
                 setDesiredMode(context, PowerMode.FAST_45W)
                 log(context, "AUTO-HEAL unplugged stale pass_through=1 \u2192 0")
             }
         }
 
-        val pmicConfirmed = ((miscEvent and MISC_BYPASS_MASK) != 0) || (plugged && passThrough == 1 && abs(watts) < 1.25f)
+        val stageBActive = isStageBActive(context) && plugged
+        val chargeCounterUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        val ccFlat = if (plugged) recordChargeCounterAndCheckFlat(System.currentTimeMillis(), chargeCounterUah, signedMa) else false
+        val weakAdapterDrain = plugged && passThrough == 1 && signedMa < -300f
+        val stillChargingDesync = plugged && passThrough == 1 && signedMa > 80f && !stageBActive
+        val hasWss = client.hasWriteSecureSettings()
+
+        val pmicConfirmed = ((miscEvent and MISC_BYPASS_MASK) != 0) ||
+            (plugged && passThrough == 1 && pct >= 20 && abs(signedMa) < 300f) ||
+            (stageBActive && abs(signedMa) < 120f) ||
+            (plugged && passThrough == 1 && ccFlat)
+
         val activeMode = when {
-            passThrough == 1 -> PowerMode.BYPASS_PPS
+            passThrough == 1 || stageBActive -> PowerMode.BYPASS_PPS
             sfc == 0 -> PowerMode.ECO_15W
             else -> PowerMode.FAST_45W
         }
 
         val railLabel = when {
             !plugged -> "ON BATTERY"
-            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "PD PPS BYPASS"
+            stageBActive -> "STAGE B HOLD"
+            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "STAGE A PPS"
             watts >= 28f -> "45W PPS"
             watts >= 18f -> "25W PPS"
             watts >= 9f -> "15W AFC"
             else -> "WIRED USB"
         }
 
-        val hasProtectConflict = protectGlobal > 0 && passThrough == 1
+        val hasProtectConflict = protectGlobal > 0 && passThrough == 1 && !stageBActive
+        val thermalEn = isThermalShieldEnabled(context)
+        val thermalAct = isThermalShieldActive(context)
         val conflict = when {
+            plugged && thermalEn && tempC >= 45.0f ->
+                "Thermal Shield CRITICAL (%.1f\u00B0C) \u2014 holding bypass.".format(tempC)
+            plugged && thermalEn && tempC >= 43.0f ->
+                "Thermal Shield WARNING (%.1f\u00B0C) \u2014 approaching 45\u00B0C cutoff.".format(tempC)
+            weakAdapterDrain ->
+                "Weak adapter drain (%.0f mA) \u2014 charger cannot sustain load; rekick paused.".format(signedMa)
             hasProtectConflict ->
-                "Samsung Battery Protection is ON (level $protectGlobal) \u2014 may interfere with PPS bypass."
+                "Samsung Battery Protection is ON (level $protectGlobal) \u2014 may interfere with Stage A PPS bypass."
             passThrough == 1 && plugged && pct <= 20 ->
                 "Battery at $pct% \u2014 Samsung PPS bypass requires > 20% charge."
             passThrough == 1 && !plugged ->
-                "Connect a 25W+ USB-PD PPS charger to engage hardware bypass."
+                "Connect a USB-PD PPS or standard charger to engage dual-stage bypass."
             else -> null
         }
 
         val statusLine = when {
-            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "PMIC VERIFIED \u00B7 BYPASS LOCKED"
+            stageBActive && abs(signedMa) < 120f -> "STAGE B VERIFIED \u00B7 ALL-CHARGER HOLD"
+            stageBActive -> "STAGE B ACTIVE \u00B7 SETTLING"
+            activeMode == PowerMode.BYPASS_PPS && weakAdapterDrain -> "WEAK ADAPTER \u00B7 DRAINING"
+            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed && ccFlat -> "PMIC + CC-FLAT \u00B7 BYPASS LOCKED"
+            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "STAGE A VERIFIED \u00B7 PPS LOCKED"
+            activeMode == PowerMode.BYPASS_PPS && stillChargingDesync -> "DESYNC (+%.0f mA) \u00B7 ESCALATING".format(signedMa)
             activeMode == PowerMode.BYPASS_PPS && plugged -> "PPS HANDSHAKE PENDING"
             activeMode == PowerMode.BYPASS_PPS -> "BYPASS ARMED \u00B7 UNPLUGGED"
             activeMode == PowerMode.ECO_15W && plugged -> "15W COOL CHARGING"
@@ -293,7 +421,15 @@ object PowerEngine {
             floorGuardPct = getFloorGuardPct(context),
             statusLine = statusLine,
             conflictWarning = conflict,
-            hasProtectConflict = hasProtectConflict
+            hasProtectConflict = hasProtectConflict,
+            stageBEnabled = isStageBEnabled(context),
+            stageBActive = stageBActive,
+            thermalShieldEnabled = thermalEn,
+            thermalShieldActive = thermalAct,
+            chargeCounterFlat = ccFlat,
+            weakAdapterDrain = weakAdapterDrain,
+            stillChargingDesync = stillChargingDesync,
+            hasWriteSecureSettings = hasWss
         )
     }
 }
