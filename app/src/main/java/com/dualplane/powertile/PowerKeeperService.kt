@@ -14,20 +14,27 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import kotlin.math.abs
 
 class PowerKeeperService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val relockTimestamps = ArrayDeque<Long>()
+    private var lastHealAtMs = 0L
+    private var unpluggedSinceMs = 0L
 
     private val observer = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) = enforceLockIfNeeded()
+        override fun onChange(selfChange: Boolean) {
+            if (PowerEngine.isAntiShiftEnabled(this@PowerKeeperService)) {
+                evaluate("observer")
+            }
+        }
     }
 
-    private val watchdogRunnable = object : Runnable {
+    private val watchdog = object : Runnable {
         override fun run() {
-            enforceLockIfNeeded()
-            handler.postDelayed(this, 20_000L)
+            evaluate("watchdog")
+            handler.postDelayed(this, 15_000L)
         }
     }
 
@@ -35,45 +42,120 @@ class PowerKeeperService : Service() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "PPS Bypass Lock", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
+            NotificationChannel(CHANNEL_ID, "PowerTile Keeper", NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) }
         )
-        val notif = buildNotification("PPS Bypass lock active ? monitoring Game Tools")
+        val notif = buildNotification("Monitoring PPS bypass & charge caps")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
         }
         contentResolver.registerContentObserver(Settings.System.getUriFor("pass_through"), false, observer)
-        handler.postDelayed(watchdogRunnable, 20_000L)
+        handler.postDelayed(watchdog, 15_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
-        enforceLockIfNeeded()
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_OFF_PULSE) {
+            runOffReleasePulse()
+            return START_NOT_STICKY
+        }
+        evaluate("start")
         return START_STICKY
     }
 
-    private fun enforceLockIfNeeded() {
-        if (PowerEngine.getDesiredMode(this) != PowerMode.BYPASS_PPS) { stopSelf(); return }
-        val st = PowerEngine.sample(this, autoHealUnplugged = true)
-        if (!st.plugged) { stopSelf(); return }
-        if (st.passThroughFlag == 0) {
-            val now = System.currentTimeMillis()
-            while (relockTimestamps.isNotEmpty() && now - relockTimestamps.first() > 60_000L) relockTimestamps.removeFirst()
+    private fun evaluate(source: String) {
+        val st = PowerEngine.sample(this, autoHealUnplugged = false)
+        val now = System.currentTimeMillis()
+
+        // 3s PPS disconnect debounce before restoring 45W on unplug
+        if (!st.plugged) {
+            if (unpluggedSinceMs == 0L) unpluggedSinceMs = now
+            if (PowerEngine.isRestoreOnUnplug(this) && now - unpluggedSinceMs >= 3000L) {
+                if (st.passThroughFlag == 1) {
+                    PowerEngine.applyMode(this, PowerMode.FAST_45W, "unplug-restore")
+                }
+                stopSelf()
+            }
+            return
+        } else {
+            unpluggedSinceMs = 0L
+        }
+
+        // Automation: Auto-bypass at threshold & Hard charge ceiling
+        if (PowerEngine.isHardCapEnabled(this) && st.levelPct >= PowerEngine.getHardCapPct(this)) {
+            if (!PowerEngine.isHardCapLatched(this) || st.passThroughFlag == 0) {
+                PowerEngine.setHardCapLatched(this, true)
+                PowerEngine.applyMode(this, PowerMode.BYPASS_PPS, "hard-cap-${st.levelPct}%")
+            }
+        } else if (PowerEngine.isAutoBypassEnabled(this) && st.levelPct >= PowerEngine.getAutoBypassPct(this)) {
+            if (st.passThroughFlag == 0) {
+                PowerEngine.applyMode(this, PowerMode.BYPASS_PPS, "auto-bypass-${st.levelPct}%")
+            }
+        }
+
+        val desired = PowerEngine.getDesiredMode(this)
+        if (desired != PowerMode.BYPASS_PPS && !PowerEngine.isAutoBypassEnabled(this) && !PowerEngine.isHardCapEnabled(this)) {
+            stopSelf()
+            return
+        }
+
+        // Anti-shift lock against ~19s One UI / Game Tools resets
+        if (desired == PowerMode.BYPASS_PPS && st.passThroughFlag == 0 && PowerEngine.isAntiShiftEnabled(this)) {
+            while (relockTimestamps.isNotEmpty() && now - relockTimestamps.first() > 60_000L) {
+                relockTimestamps.removeFirst()
+            }
             if (relockTimestamps.size < 5) {
                 relockTimestamps.addLast(now)
                 if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
-                    val count = PowerEngine.incrementRelockCount(this)
-                    updateNotification("PPS Bypass locked ? %.1fW ? re-locks: %d".format(st.watts, count))
+                    val count = PowerEngine.incBlockedResets(this)
+                    PowerEngine.log(this, "ANTI-SHIFT blocked reset #$count ($source)")
+                    updateNotification("Bypass locked ? %.1fW ? blocked: %d".format(st.watts, count))
+                    return
                 }
             }
-        } else {
-            updateNotification("PPS Bypass active ? %.1fW ? %.1f?C".format(st.watts, st.tempC))
         }
+
+        // Bounded 0 -> 4s -> 1 PMIC dropout auto-heal (max once per 90s)
+        if (desired == PowerMode.BYPASS_PPS && st.passThroughFlag == 1 && !st.pmicBypassConfirmed &&
+            abs(st.watts) > 5.0f && PowerEngine.isAutoHealEnabled(this) && (now - lastHealAtMs > 90_000L)
+        ) {
+            lastHealAtMs = now
+            runToggleHeal()
+            return
+        }
+
+        updateNotification("%s ? %.1fW ? %.1f?C ? %d%%".format(st.mode.shortLabel, st.watts, st.tempC, st.levelPct))
+    }
+
+    private fun runToggleHeal() {
+        PowerEngine.log(this, "PMIC AUTO-HEAL start (0 -> 4s -> 1)")
+        PowerEngine.bridge(this).writeSystemInt("pass_through", 0)
+        handler.postDelayed({
+            if (PowerEngine.getDesiredMode(this) == PowerMode.BYPASS_PPS) {
+                if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
+                    val heals = PowerEngine.incHealCount(this)
+                    PowerEngine.log(this, "PMIC AUTO-HEAL complete (#$heals)")
+                }
+            }
+        }, 4000L)
+    }
+
+    private fun runOffReleasePulse() {
+        PowerEngine.log(this, "OFF-RELEASE pulse (1 -> 6s -> 0)")
+        PowerEngine.bridge(this).writeSystemInt("pass_through", 1)
+        handler.postDelayed({
+            PowerEngine.applyMode(this, PowerMode.FAST_45W, "off-release-done")
+            stopSelf()
+        }, 6000L)
     }
 
     private fun buildNotification(text: String): Notification {
-        val openIntent = PendingIntent.getActivity(
+        val pi = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -82,7 +164,7 @@ class PowerKeeperService : Service() {
             .setContentTitle("DualPlane PowerTile")
             .setContentText(text)
             .setOngoing(true)
-            .setContentIntent(openIntent)
+            .setContentIntent(pi)
             .build()
     }
 
@@ -91,7 +173,7 @@ class PowerKeeperService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(watchdogRunnable)
+        handler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(observer) }
         super.onDestroy()
     }
@@ -102,9 +184,15 @@ class PowerKeeperService : Service() {
         private const val CHANNEL_ID = "powertile_bypass_keeper"
         private const val NOTIF_ID = 601
         const val ACTION_STOP = "com.dualplane.powertile.STOP_KEEPER"
+        const val ACTION_OFF_PULSE = "com.dualplane.powertile.OFF_PULSE"
 
         fun sync(context: Context, mode: PowerMode, plugged: Boolean) {
-            if (mode == PowerMode.BYPASS_PPS && plugged) {
+            val needKeeper = plugged && (
+                mode == PowerMode.BYPASS_PPS ||
+                    PowerEngine.isAutoBypassEnabled(context) ||
+                    PowerEngine.isHardCapEnabled(context)
+                )
+            if (needKeeper) {
                 runCatching { context.startForegroundService(Intent(context, PowerKeeperService::class.java)) }
             } else {
                 runCatching { context.stopService(Intent(context, PowerKeeperService::class.java)) }

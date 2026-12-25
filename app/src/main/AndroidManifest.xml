@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="com.dualplane.powertile.permission.BRIDGE" />
     <queries>
@@ -44,12 +45,23 @@
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
         <service
+            android:name=".UsbReverseTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_usb_reverse"
+            android:label="USB Reverse"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+        </service>
+        <service
             android:name=".PowerKeeperService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitors Samsung USB-PD PPS bypass state and re-locks pass_through if reset by Game Tools while plugged in" />
+                android:value="Monitors Samsung USB-PD PPS bypass state, anti-shift lock, PMIC auto-heal, and charge caps" />
         </service>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
