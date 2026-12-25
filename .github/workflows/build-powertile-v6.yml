@@ -1,0 +1,52 @@
+name: Build DualPlane PowerTile v6.0.0
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Decode signing keystore
+        env:
+          POWERTILE_KEYSTORE_B64: ${{ secrets.POWERTILE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$POWERTILE_KEYSTORE_B64" ]; then
+            echo "$POWERTILE_KEYSTORE_B64" | base64 -d > debug.keystore
+          else
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=DualPlane,O=DualPlane,C=IN"
+          fi
+
+      - name: Build :helper (targetSdk=22) and :app (targetSdk=35) Release APKs
+        run: |
+          gradle :helper:assembleRelease :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Package Release APKs
+        run: |
+          cp helper/build/outputs/apk/release/helper-release.apk DualPlanePowerTile-Helper-v6.0.0.apk
+          cp app/build/outputs/apk/release/app-release.apk DualPlanePowerTile-v6.0.0.apk
+          ls -lh DualPlanePowerTile-Helper-v6.0.0.apk DualPlanePowerTile-v6.0.0.apk
+
+      - name: Upload Release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualPlanePowerTile-v6.0.0-APKs
+          path: |
+            DualPlanePowerTile-v6.0.0.apk
+            DualPlanePowerTile-Helper-v6.0.0.apk

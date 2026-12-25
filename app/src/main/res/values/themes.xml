@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PowerTile.Obsidian" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#07080B</item>
+        <item name="android:colorBackground">#07080B</item>
+        <item name="android:statusBarColor">#07080B</item>
+        <item name="android:navigationBarColor">#07080B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <permission
+        android:name="com.dualplane.powertile.permission.BRIDGE"
+        android:protectionLevel="signature" />
+
+    <application
+        android:allowBackup="false"
+        android:label="DualPlane PowerBridge"
+        android:persistent="false">
+
+        <service
+            android:name=".PowerBridgeService"
+            android:exported="true"
+            android:permission="com.dualplane.powertile.permission.BRIDGE">
+            <intent-filter>
+                <action android:name="com.dualplane.powertile.action.BIND_BRIDGE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
