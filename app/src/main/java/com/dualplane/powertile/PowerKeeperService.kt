@@ -11,35 +11,41 @@ import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.provider.Settings
 import kotlin.math.abs
 
 class PowerKeeperService : Service() {
 
-    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var workerThread: HandlerThread
+    private lateinit var workerHandler: Handler
     private val relockTimestamps = ArrayDeque<Long>()
     private var lastHealAtMs = 0L
     private var unpluggedSinceMs = 0L
 
-    private val observer = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) {
-            if (PowerEngine.isAntiShiftEnabled(this@PowerKeeperService)) {
-                evaluate("observer")
-            }
-        }
-    }
+    private lateinit var observer: ContentObserver
 
     private val watchdog = object : Runnable {
         override fun run() {
             evaluate("watchdog")
-            handler.postDelayed(this, 15_000L)
+            workerHandler.postDelayed(this, 15_000L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        workerThread = HandlerThread("PowerKeeperWorker").apply { start() }
+        workerHandler = Handler(workerThread.looper)
+
+        observer = object : ContentObserver(workerHandler) {
+            override fun onChange(selfChange: Boolean) {
+                if (PowerEngine.isAntiShiftEnabled(this@PowerKeeperService)) {
+                    evaluate("observer")
+                }
+            }
+        }
+
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "PowerTile Keeper", NotificationManager.IMPORTANCE_LOW)
@@ -52,7 +58,7 @@ class PowerKeeperService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         contentResolver.registerContentObserver(Settings.System.getUriFor("pass_through"), false, observer)
-        handler.postDelayed(watchdog, 15_000L)
+        workerHandler.postDelayed(watchdog, 15_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,10 +67,10 @@ class PowerKeeperService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_OFF_PULSE) {
-            runOffReleasePulse()
+            workerHandler.post { runOffReleasePulse() }
             return START_NOT_STICKY
         }
-        evaluate("start")
+        workerHandler.post { evaluate("start") }
         return START_STICKY
     }
 
@@ -114,7 +120,7 @@ class PowerKeeperService : Service() {
                 if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
                     val count = PowerEngine.incBlockedResets(this)
                     PowerEngine.log(this, "ANTI-SHIFT blocked reset #$count ($source)")
-                    updateNotification("Bypass locked ? %.1fW ? blocked: %d".format(st.watts, count))
+                    updateNotification("Bypass locked \u00B7 %.1fW \u00B7 blocked: %d".format(st.watts, count))
                     return
                 }
             }
@@ -129,13 +135,13 @@ class PowerKeeperService : Service() {
             return
         }
 
-        updateNotification("%s ? %.1fW ? %.1f?C ? %d%%".format(st.mode.shortLabel, st.watts, st.tempC, st.levelPct))
+        updateNotification("%s \u00B7 %.1fW \u00B7 %.1f\u00B0C \u00B7 %d%%".format(st.mode.shortLabel, st.watts, st.tempC, st.levelPct))
     }
 
     private fun runToggleHeal() {
-        PowerEngine.log(this, "PMIC AUTO-HEAL start (0 -> 4s -> 1)")
+        PowerEngine.log(this, "PMIC AUTO-HEAL start (0 \u2192 4s \u2192 1)")
         PowerEngine.bridge(this).writeSystemInt("pass_through", 0)
-        handler.postDelayed({
+        workerHandler.postDelayed({
             if (PowerEngine.getDesiredMode(this) == PowerMode.BYPASS_PPS) {
                 if (PowerEngine.bridge(this).writeSystemInt("pass_through", 1)) {
                     val heals = PowerEngine.incHealCount(this)
@@ -146,9 +152,9 @@ class PowerKeeperService : Service() {
     }
 
     private fun runOffReleasePulse() {
-        PowerEngine.log(this, "OFF-RELEASE pulse (1 -> 6s -> 0)")
+        PowerEngine.log(this, "OFF-RELEASE pulse (1 \u2192 6s \u2192 0)")
         PowerEngine.bridge(this).writeSystemInt("pass_through", 1)
-        handler.postDelayed({
+        workerHandler.postDelayed({
             PowerEngine.applyMode(this, PowerMode.FAST_45W, "off-release-done")
             stopSelf()
         }, 6000L)
@@ -173,8 +179,9 @@ class PowerKeeperService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        workerHandler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(observer) }
+        workerThread.quitSafely()
         super.onDestroy()
     }
 

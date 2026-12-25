@@ -5,3 +5,7 @@ local.properties
 *.keystore
 *.apk
 .idea/
+
+ci_out*/
+*.idsig
+*.apk

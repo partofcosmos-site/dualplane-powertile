@@ -11,9 +11,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 enum class PowerMode(val code: String, val label: String, val shortLabel: String) {
-    FAST_45W("SFC", "45W SFC", "45W SFC"),
-    BYPASS_PPS("BYPASS", "PD BYPASS", "BYPASS"),
-    ECO_15W("ECO", "15W COOL", "15W COOL")
+    FAST_45W("SFC", "45W Fast", "45W SFC"),
+    BYPASS_PPS("BYPASS", "PD Bypass", "BYPASS"),
+    ECO_15W("ECO", "15W Cool", "15W COOL")
 }
 
 @Immutable
@@ -45,7 +45,8 @@ data class PowerState(
     val hardCapPct: Int = 90,
     val floorGuardPct: Int = 0,
     val statusLine: String = "STANDBY",
-    val conflictWarning: String? = null
+    val conflictWarning: String? = null,
+    val hasProtectConflict: Boolean = false
 )
 
 object PowerEngine {
@@ -159,7 +160,7 @@ object PowerEngine {
                 p0
             }
         }
-        log(context, "APPLY ${mode.code} ($reason) -> ${if (ok) "OK" else "FAIL"} via ${client.activeBackend().label}")
+        log(context, "APPLY ${mode.code} ($reason) \u2192 ${if (ok) "OK" else "FAIL"} via ${client.activeBackend().label}")
         PowerWidgetProvider.updateAll(context)
         return ok
     }
@@ -174,7 +175,7 @@ object PowerEngine {
         val w2 = client.writeSystemInt("pass_through", orig)
         val rb2 = client.readSystemInt("pass_through", -1)
         val pass = w1 && rb1 == flip && w2 && rb2 == orig
-        val summary = "SELF-TEST ${if (pass) "PASS" else "FAIL"} ? ${backend.label} ? $orig->$rb1->$rb2"
+        val summary = "SELF-TEST ${if (pass) "PASS" else "FAIL"} \u00B7 ${backend.label} \u00B7 $orig\u2192$rb1\u2192$rb2"
         log(context, summary)
         return summary
     }
@@ -223,7 +224,7 @@ object PowerEngine {
             if (client.writeSystemInt("pass_through", 0)) {
                 passThrough = 0
                 setDesiredMode(context, PowerMode.FAST_45W)
-                log(context, "AUTO-HEAL unplugged stale pass_through=1 -> 0")
+                log(context, "AUTO-HEAL unplugged stale pass_through=1 \u2192 0")
             }
         }
 
@@ -243,20 +244,21 @@ object PowerEngine {
             else -> "WIRED USB"
         }
 
+        val hasProtectConflict = protectGlobal > 0 && passThrough == 1
         val conflict = when {
-            protectGlobal > 0 && passThrough == 1 ->
-                "Battery Protection active (protect_battery=$protectGlobal) ? disable for clean PPS bypass."
+            hasProtectConflict ->
+                "Samsung Battery Protection is ON (level $protectGlobal) \u2014 may interfere with PPS bypass."
             passThrough == 1 && plugged && pct <= 20 ->
-                "Battery <= 20% ? Samsung PPS bypass floor requires > 20%."
+                "Battery at $pct% \u2014 Samsung PPS bypass requires > 20% charge."
             passThrough == 1 && !plugged ->
-                "Plug in a 25W+ USB-PD PPS charger to engage hardware bypass."
+                "Connect a 25W+ USB-PD PPS charger to engage hardware bypass."
             else -> null
         }
 
         val statusLine = when {
-            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "PMIC VERIFIED ? BYPASS LOCKED"
+            activeMode == PowerMode.BYPASS_PPS && pmicConfirmed -> "PMIC VERIFIED \u00B7 BYPASS LOCKED"
             activeMode == PowerMode.BYPASS_PPS && plugged -> "PPS HANDSHAKE PENDING"
-            activeMode == PowerMode.BYPASS_PPS -> "BYPASS ARMED ? UNPLUGGED"
+            activeMode == PowerMode.BYPASS_PPS -> "BYPASS ARMED \u00B7 UNPLUGGED"
             activeMode == PowerMode.ECO_15W && plugged -> "15W COOL CHARGING"
             plugged -> "45W SUPER FAST CHARGING"
             else -> "BATTERY DISCHARGE"
@@ -290,7 +292,8 @@ object PowerEngine {
             hardCapPct = getHardCapPct(context),
             floorGuardPct = getFloorGuardPct(context),
             statusLine = statusLine,
-            conflictWarning = conflict
+            conflictWarning = conflict,
+            hasProtectConflict = hasProtectConflict
         )
     }
 }

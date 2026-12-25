@@ -2,6 +2,7 @@ package com.dualplane.powertile.ui
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -20,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -76,38 +79,43 @@ fun PowerOscilloscope(
         else -> min(-5f, minW - 1f) to max(18f, maxW + 2f)
     }
 
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .clip(shape)
             .background(ObsidianTokens.Panel)
+            .border(1.dp, ObsidianTokens.Hairline, shape)
+            .padding(top = 12.dp, bottom = 10.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (scrubIndex >= 0) "PROBE [T-${snapshot.count - 1 - activeIdx}s]" else "01 // LIVE WATTS TRACE",
-                style = ObsidianTokens.MonoCaption,
+                text = if (scrubIndex >= 0) "Probe  T-${snapshot.count - 1 - activeIdx}s" else "Live Power Trace",
+                style = ObsidianTokens.UiSection,
                 color = if (scrubIndex >= 0) accentColor else ObsidianTokens.TextSecondary
             )
             Text(
                 text = if (scrubIndex >= 0) {
-                    "%.2fW ? %.2fV ? %.0fmA ? %.1f?C".format(probeWatts, probeVolts, probeMa, probeTemp)
+                    "%+.2fW \u00B7 %.2fV \u00B7 %+.0fmA \u00B7 %.1f\u00B0C".format(probeWatts, probeVolts, probeMa, probeTemp)
                 } else {
-                    "RANGE %.0fW .. +%.0fW".format(yMin, yMax)
+                    "Touch to inspect"
                 },
-                style = ObsidianTokens.MonoCaption,
-                color = ObsidianTokens.TextPrimary
+                style = if (scrubIndex >= 0) ObsidianTokens.MonoCaption else ObsidianTokens.UiSub,
+                color = if (scrubIndex >= 0) ObsidianTokens.TextPrimary else ObsidianTokens.TextMuted
             )
         }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
+                .height(176.dp)
+                .padding(top = 6.dp)
                 .pointerInput(snapshot.count) {
                     detectTapGestures(
                         onPress = { offset ->
@@ -142,15 +150,15 @@ fun PowerOscilloscope(
                     val linePath = Path()
                     val fillPath = Path()
                     val lineStroke = Stroke(
-                        width = 2.dp.toPx(),
+                        width = 2.4.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                     val gridColor = ObsidianTokens.Hairline
-                    val zeroColor = ObsidianTokens.TextMuted.copy(alpha = 0.65f)
+                    val zeroColor = ObsidianTokens.TextMuted.copy(alpha = 0.7f)
                     val fillBrush = Brush.verticalGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.24f), Color.Transparent),
+                        colors = listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
                         startY = 0f,
                         endY = size.height
                     )
@@ -211,17 +219,32 @@ fun PowerOscilloscope(
 
                             if (scrubIndex in 0 until n) {
                                 drawLine(
-                                    color = accentColor.copy(alpha = 0.7f),
+                                    color = accentColor.copy(alpha = 0.75f),
                                     start = Offset(mx, 0f),
                                     end = Offset(mx, h),
-                                    strokeWidth = 1.dp.toPx()
+                                    strokeWidth = 1.2.dp.toPx()
                                 )
                             }
-                            drawCircle(color = accentColor, radius = 4.dp.toPx(), center = Offset(mx, my))
+                            drawCircle(color = accentColor.copy(alpha = 0.25f), radius = 9.dp.toPx(), center = Offset(mx, my))
+                            drawCircle(color = accentColor, radius = 4.2.dp.toPx(), center = Offset(mx, my))
                             drawCircle(color = ObsidianTokens.Chassis, radius = 1.8.dp.toPx(), center = Offset(mx, my))
                         }
                     }
                 }
-        )
+        ) {
+            // Subtle Y-axis scale anchors inside the canvas
+            Text(
+                text = "%+.0fW".format(yMax),
+                style = ObsidianTokens.MonoCaption,
+                color = ObsidianTokens.TextMuted,
+                modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 2.dp)
+            )
+            Text(
+                text = "%.0fW".format(yMin),
+                style = ObsidianTokens.MonoCaption,
+                color = ObsidianTokens.TextMuted,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 2.dp)
+            )
+        }
     }
 }

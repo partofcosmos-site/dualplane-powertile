@@ -11,24 +11,64 @@ import androidx.compose.ui.unit.sp
 
 object ObsidianTokens {
     val Chassis = Color(0xFF07080B)
-    val Panel = Color(0xFF0C0E14)
-    val ActiveModule = Color(0xFF12161F)
-    val Hairline = Color(0xFF1E2430)
+    val Panel = Color(0xFF0D1017)
+    val Elevated = Color(0xFF141923)
+    val Hairline = Color(0xFF202736)
 
-    val TextPrimary = Color(0xFFE8ECF4)
-    val TextSecondary = Color(0xFF8A94A6)
-    val TextMuted = Color(0xFF566074)
+    val TextPrimary = Color(0xFFF0F3F9)
+    val TextSecondary = Color(0xFF94A0B8)
+    val TextMuted = Color(0xFF616D85)
 
     val PhosphorGreen = Color(0xFF00E575)
-    val AerospaceOrange = Color(0xFFFF5500)
+    val AerospaceOrange = Color(0xFFFF5A1F)
     val CollimatedAmber = Color(0xFFFFB800)
-    val HazardCrimson = Color(0xFFFF2E4C)
+    val HazardCrimson = Color(0xFFFF3B5C)
 
+    // Geometric Sans-Serif for UI hierarchy, titles, labels, and actions
+    val UiTitle = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.2).sp
+    )
+
+    val UiSection = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.8.sp
+    )
+
+    val UiBody = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.5.sp,
+        lineHeight = 19.sp
+    )
+
+    val UiSub = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    )
+
+    val UiButton = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.1.sp
+    )
+
+    // Precision tabular-nums Monospace strictly for live numeric telemetry & logs
     val MonoHero = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
-        fontSize = 46.sp,
-        lineHeight = 50.sp,
+        fontSize = 48.sp,
+        lineHeight = 52.sp,
         letterSpacing = (-1.5).sp,
         fontFeatureSettings = "tnum"
     )
@@ -45,8 +85,8 @@ object ObsidianTokens {
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.6.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.3.sp,
         fontFeatureSettings = "tnum"
     )
 }

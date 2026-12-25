@@ -14,12 +14,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,11 +47,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +70,7 @@ import com.dualplane.powertile.ui.PowerRingSnapshot
 import com.dualplane.powertile.ui.PowerTileTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -76,7 +86,8 @@ class MainActivity : ComponentActivity() {
                 PowerConsoleScreen(
                     onPinPowerTile = { requestPinTile(PowerModeTileService::class.java, "Power Mode", R.drawable.ic_qs_bypass) },
                     onPinUsbTile = { requestPinTile(UsbReverseTileService::class.java, "USB Reverse", R.drawable.ic_qs_usb_reverse) },
-                    onOpenUsbRole = { openUsbRoleSettings() }
+                    onOpenUsbRole = { openUsbRoleSettings() },
+                    onOpenBatteryProtect = { openBatteryProtectSettings() }
                 )
             }
         }
@@ -103,20 +114,34 @@ class MainActivity : ComponentActivity() {
             if (runCatching { startActivity(i); true }.getOrDefault(false)) return
         }
     }
+
+    private fun openBatteryProtectSettings() {
+        val candidates = listOf(
+            Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity")),
+            Intent(Intent.ACTION_POWER_USAGE_SUMMARY),
+            Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+        )
+        for (i in candidates) {
+            if (runCatching { startActivity(i); true }.getOrDefault(false)) return
+        }
+    }
 }
 
 @Composable
 private fun PowerConsoleScreen(
     onPinPowerTile: () -> Unit,
     onPinUsbTile: () -> Unit,
-    onOpenUsbRole: () -> Unit
+    onOpenUsbRole: () -> Unit,
+    onOpenBatteryProtect: () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
 
     var state by remember { mutableStateOf(PowerState()) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
+    var feedbackIsError by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     var logText by remember { mutableStateOf("") }
 
@@ -128,16 +153,24 @@ private fun PowerConsoleScreen(
     var sampleCount by remember { mutableIntStateOf(0) }
     var tickVersion by remember { mutableLongStateOf(0L) }
 
-    fun refreshNow() {
-        state = PowerEngine.sample(context, autoHealUnplugged = false)
-        logText = PowerEngine.getLog(context)
+    fun refreshAsync() {
+        scope.launch {
+            val (s, log) = withContext(Dispatchers.IO) {
+                PowerEngine.sample(context, autoHealUnplugged = false) to PowerEngine.getLog(context)
+            }
+            state = s
+            logText = log
+        }
     }
 
     LaunchedEffect(Unit) {
+        PowerEngine.bridge(context).connectAsync()
         while (true) {
-            val s = withContext(Dispatchers.IO) { PowerEngine.sample(context, autoHealUnplugged = true) }
+            val (s, log) = withContext(Dispatchers.IO) {
+                PowerEngine.sample(context, autoHealUnplugged = true) to PowerEngine.getLog(context)
+            }
             state = s
-            logText = PowerEngine.getLog(context)
+            logText = log
             if (sampleCount < capacity) {
                 wattsBuf[sampleCount] = s.watts
                 voltsBuf[sampleCount] = s.voltageV
@@ -184,328 +217,488 @@ private fun PowerConsoleScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(scroll)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 00 // HEADER BAR
+        // TOP HEADER
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
-                Spacer(modifier = Modifier.width(8.dp))
+                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(accent))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(text = "PowerTile", style = ObsidianTokens.UiTitle, color = ObsidianTokens.TextPrimary)
+            }
+            val bridgeOk = state.bridgeBackend == BridgeBackend.HELPER_AIDL
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (bridgeOk) ObsidianTokens.PhosphorGreen.copy(alpha = 0.12f) else ObsidianTokens.CollimatedAmber.copy(alpha = 0.14f))
+                    .border(
+                        1.dp,
+                        if (bridgeOk) ObsidianTokens.PhosphorGreen.copy(alpha = 0.45f) else ObsidianTokens.CollimatedAmber.copy(alpha = 0.5f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
                 Text(
-                    text = "DUALPLANE POWERTILE",
-                    style = ObsidianTokens.MonoCaption.copy(fontWeight = FontWeight.Bold),
-                    color = ObsidianTokens.TextPrimary
+                    text = "v6.2 \u00B7 ${state.bridgeBackend.label}",
+                    style = ObsidianTokens.MonoCaption,
+                    color = if (bridgeOk) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
                 )
             }
-            Text(
-                text = "v6.1 ? ${state.bridgeBackend.label}",
-                style = ObsidianTokens.MonoCaption,
-                color = if (state.bridgeBackend == BridgeBackend.HELPER_AIDL) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
-            )
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-
-        // 01 // HERO WATTS READOUT
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp)
-        ) {
+        // HERO TELEMETRY INSTRUMENT CARD
+        InstrumentCard {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(text = "%+.2f".format(state.watts), style = ObsidianTokens.MonoHero, color = accent)
-                    Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "W",
-                        style = ObsidianTokens.MonoMetric.copy(fontSize = 20.sp),
-                        color = ObsidianTokens.TextSecondary,
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        text = state.statusLine,
+                        style = ObsidianTokens.UiSection,
+                        color = accent
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(text = "%+.2f".format(state.watts), style = ObsidianTokens.MonoHero, color = ObsidianTokens.TextPrimary)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "W",
+                            style = ObsidianTokens.MonoMetric.copy(fontSize = 20.sp),
+                            color = ObsidianTokens.TextSecondary,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = state.railLabel,
+                        style = ObsidianTokens.UiSub,
+                        color = ObsidianTokens.TextSecondary
                     )
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(text = "${state.levelPct}%", style = ObsidianTokens.MonoMetric.copy(fontSize = 22.sp), color = ObsidianTokens.TextPrimary)
-                    Text(text = state.railLabel, style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextSecondary)
+
+                // Battery Arc Ring
+                BatteryGaugeRing(
+                    levelPct = state.levelPct,
+                    accent = accent
+                )
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+
+            // 4-COLUMN LIVE METRICS
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TelemetryCell("Voltage", "%.2fV".format(state.voltageV))
+                TelemetryCell("Current", "%+.0fmA".format(state.currentMa))
+                TelemetryCell(
+                    "Temp",
+                    "%.1f\u00B0C".format(state.tempC),
+                    if (state.tempC >= 40f) ObsidianTokens.HazardCrimson else ObsidianTokens.TextPrimary
+                )
+                TelemetryCell(
+                    "PMIC",
+                    if (state.pmicBypassConfirmed) "LOCKED" else "0x%X".format(state.miscEvent),
+                    if (state.pmicBypassConfirmed) ObsidianTokens.PhosphorGreen else ObsidianTokens.TextPrimary
+                )
+            }
+        }
+
+        // 3-MODE COMMAND DECK (WITH VECTOR ICONS & ASYNC IO DISPATCH)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val modes = listOf(PowerMode.FAST_45W, PowerMode.BYPASS_PPS, PowerMode.ECO_15W)
+            modes.forEach { mode ->
+                val selected = state.mode == mode
+                val modeColor = when (mode) {
+                    PowerMode.BYPASS_PPS -> ObsidianTokens.PhosphorGreen
+                    PowerMode.ECO_15W -> ObsidianTokens.CollimatedAmber
+                    PowerMode.FAST_45W -> ObsidianTokens.AerospaceOrange
+                }
+                val shape = RoundedCornerShape(14.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(68.dp)
+                        .clip(shape)
+                        .background(if (selected) modeColor.copy(alpha = 0.16f) else ObsidianTokens.Panel)
+                        .border(if (selected) 1.5.dp else 1.dp, if (selected) modeColor else ObsidianTokens.Hairline, shape)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            scope.launch {
+                                val (ok, updated, log) = withContext(Dispatchers.IO) {
+                                    val res = PowerEngine.applyMode(context, mode, "tap")
+                                    PowerKeeperService.sync(context, mode, state.plugged)
+                                    Triple(res, PowerEngine.sample(context, autoHealUnplugged = false), PowerEngine.getLog(context))
+                                }
+                                state = updated
+                                logText = log
+                                if (ok) {
+                                    feedbackBanner = null
+                                    feedbackIsError = false
+                                } else {
+                                    feedbackBanner = "Bridge write failed \u2014 run Self-Test to verify PowerBridge"
+                                    feedbackIsError = true
+                                }
+                            }
+                        },
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ModeVectorIcon(
+                        mode = mode,
+                        color = if (selected) modeColor else ObsidianTokens.TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = mode.label,
+                        style = ObsidianTokens.UiButton,
+                        color = if (selected) modeColor else ObsidianTokens.TextSecondary
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text = state.statusLine, style = ObsidianTokens.MonoCaption, color = accent)
         }
-
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-
-        // 02 // COMPACT INLINE TELEMETRY RIBBON
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ObsidianTokens.Panel)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            TelemetryCell("VOLT", "%.2fV".format(state.voltageV))
-            TelemetryCell("CURR", "%+.0fmA".format(state.currentMa))
-            TelemetryCell("AVG", "%+.0fmA".format(state.avgCurrentMa))
-            TelemetryCell("TEMP", "%.1f?C".format(state.tempC), if (state.tempC >= 41f) ObsidianTokens.HazardCrimson else ObsidianTokens.TextPrimary)
-            TelemetryCell("PMIC", if (state.pmicBypassConfirmed) "LOCK" else "0x%X".format(state.miscEvent))
-        }
-
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-
-        // 03 // 120HZ ZERO-ALLOCATION TOUCH-TO-SCRUB OSCILLOSCOPE
-        PowerOscilloscope(snapshot = snapshot, accentColor = accent)
-
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
 
         // CONFLICT / FEEDBACK BANNER
         val bannerText = state.conflictWarning ?: feedbackBanner
         if (bannerText != null) {
+            val isWarn = state.conflictWarning != null || feedbackIsError
+            val stripe = if (isWarn) ObsidianTokens.CollimatedAmber else ObsidianTokens.PhosphorGreen
+            val shape = RoundedCornerShape(12.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ObsidianTokens.ActiveModule)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(shape)
+                    .background(stripe.copy(alpha = 0.10f))
+                    .border(1.dp, stripe.copy(alpha = 0.45f), shape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ObsidianTokens.HazardCrimson))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(text = bannerText, style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextPrimary)
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-        }
-
-        // 04 // CONNECTED 3-MODE COMMAND SPINE
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val modes = listOf(PowerMode.FAST_45W, PowerMode.BYPASS_PPS, PowerMode.ECO_15W)
-                modes.forEachIndexed { index, mode ->
-                    val selected = state.mode == mode
-                    val shape = when (index) {
-                        0 -> RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 3.dp, bottomEnd = 3.dp)
-                        modes.lastIndex -> RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 12.dp, bottomEnd = 12.dp)
-                        else -> RoundedCornerShape(3.dp)
-                    }
-                    val modeColor = when (mode) {
-                        PowerMode.BYPASS_PPS -> ObsidianTokens.PhosphorGreen
-                        PowerMode.ECO_15W -> ObsidianTokens.CollimatedAmber
-                        PowerMode.FAST_45W -> ObsidianTokens.AerospaceOrange
-                    }
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(stripe))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(text = bannerText, style = ObsidianTokens.UiSub, color = ObsidianTokens.TextPrimary)
+                }
+                if (state.hasProtectConflict) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .clip(shape)
-                            .background(if (selected) modeColor.copy(alpha = 0.16f) else ObsidianTokens.Panel)
-                            .border(if (selected) 1.dp else 0.5.dp, if (selected) modeColor else ObsidianTokens.Hairline, shape)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(stripe.copy(alpha = 0.22f))
                             .clickable {
-                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                val ok = PowerEngine.applyMode(context, mode, "tap")
-                                PowerKeeperService.sync(context, mode, state.plugged)
-                                refreshNow()
-                                feedbackBanner = if (ok) null else "Bridge write failed ? verify PowerBridge helper"
-                            },
-                        contentAlignment = Alignment.Center
+                                scope.launch {
+                                    val fixed = withContext(Dispatchers.IO) {
+                                        PowerEngine.bridge(context).writeGlobalInt("protect_battery", 0)
+                                    }
+                                    if (fixed) {
+                                        refreshAsync()
+                                    } else {
+                                        onOpenBatteryProtect()
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text(
-                            text = mode.label,
-                            style = ObsidianTokens.MonoCaption.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-                            color = if (selected) modeColor else ObsidianTokens.TextSecondary
-                        )
+                        Text(text = "Fix", style = ObsidianTokens.UiButton, color = stripe)
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // QUICK SETTINGS & USB REVERSE ACTION STRIP
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ActionChip("+ POWER TILE", Modifier.weight(1f)) { onPinPowerTile() }
-                ActionChip("+ USB REVERSE", Modifier.weight(1f)) { onPinUsbTile() }
-                ActionChip("USB ROLE", Modifier.weight(1f)) { onOpenUsbRole() }
-            }
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+        // LIVE 120HZ OSCILLOSCOPE CARD
+        PowerOscilloscope(snapshot = snapshot, accentColor = accent)
 
-        // 05 // BYPASS STABILITY STACK
-        SectionHeader("02 // BYPASS STABILITY")
-        ToggleRow(
-            title = "One UI anti-shift lock",
-            subtitle = "Blocks ~19s pass_through resets ? Blocked: ${state.blockedResets}",
-            checked = state.antiShiftEnabled,
-            accent = ObsidianTokens.PhosphorGreen
-        ) {
-            PowerEngine.setAntiShiftEnabled(context, it)
-            refreshNow()
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-        ToggleRow(
-            title = "Auto-heal PMIC dropout",
-            subtitle = "Bounded 0 ? 4s ? 1 pulse ? Heals: ${state.healCount}",
-            checked = state.autoHealEnabled,
-            accent = ObsidianTokens.PhosphorGreen
-        ) {
-            PowerEngine.setAutoHealEnabled(context, it)
-            refreshNow()
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-        ToggleRow(
-            title = "Restore 45W on unplug",
-            subtitle = "Resets safely after 3s PPS disconnect debounce",
-            checked = state.restoreOnUnplug,
-            accent = ObsidianTokens.AerospaceOrange
-        ) {
-            PowerEngine.setRestoreOnUnplug(context, it)
-            refreshNow()
+        // QUICK TILES & USB REVERSE
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionPill("Pin Power Tile", Modifier.weight(1f)) { onPinPowerTile() }
+            ActionPill("Pin USB Tile", Modifier.weight(1f)) { onPinUsbTile() }
+            ActionPill("USB Role", Modifier.weight(0.85f)) { onOpenUsbRole() }
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-
-        // 06 // AUTOMATION & CHARGE CAPS
-        SectionHeader("03 // AUTOMATION & CHARGE CAPS")
-        ToggleRow(
-            title = "Auto-bypass at threshold",
-            subtitle = "Engages PD Bypass automatically at ${state.autoBypassPct}%",
-            checked = state.autoBypassEnabled,
-            accent = ObsidianTokens.PhosphorGreen
-        ) {
-            PowerEngine.setAutoBypassEnabled(context, it)
-            PowerKeeperService.sync(context, state.mode, state.plugged)
-            refreshNow()
-        }
-        StepperRow(
-            label = "Trigger level",
-            valueText = "${state.autoBypassPct}%",
-            onMinus = { PowerEngine.setAutoBypassPct(context, state.autoBypassPct - 5); refreshNow() },
-            onPlus = { PowerEngine.setAutoBypassPct(context, state.autoBypassPct + 5); refreshNow() }
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-        ToggleRow(
-            title = "Hard charge ceiling",
-            subtitle = "Latches bypass at ${state.hardCapPct}% ceiling",
-            checked = state.hardCapEnabled,
-            accent = ObsidianTokens.CollimatedAmber
-        ) {
-            PowerEngine.setHardCapEnabled(context, it)
-            PowerKeeperService.sync(context, state.mode, state.plugged)
-            refreshNow()
-        }
-        StepperRow(
-            label = "Ceiling level",
-            valueText = "${state.hardCapPct}%",
-            onMinus = { PowerEngine.setHardCapPct(context, state.hardCapPct - 1); refreshNow() },
-            onPlus = { PowerEngine.setHardCapPct(context, state.hardCapPct + 1); refreshNow() }
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-        StepperRow(
-            label = "USB reverse-charge floor guard",
-            valueText = if (state.floorGuardPct == 0) "OFF" else "${state.floorGuardPct}%",
-            onMinus = { PowerEngine.setFloorGuardPct(context, state.floorGuardPct - 5); refreshNow() },
-            onPlus = { PowerEngine.setFloorGuardPct(context, state.floorGuardPct + 5); refreshNow() }
-        )
-
-        HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
-
-        // 07 // DIAGNOSTICS & ENGINE LOG
-        SectionHeader("04 // DIAGNOSTICS & ENGINE LOG")
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ActionChip("SELF-TEST", Modifier.weight(1f)) {
-                feedbackBanner = PowerEngine.runSelfTest(context)
-                refreshNow()
-            }
-            ActionChip(if (showLog) "HIDE LOG" else "SHOW LOG", Modifier.weight(1f)) {
-                showLog = !showLog
-                refreshNow()
-            }
-            ActionChip("COPY LOG", Modifier.weight(1f)) {
-                val cm = context.getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("PowerTile Log", PowerEngine.getLog(context)))
-                feedbackBanner = "Engine log copied to clipboard"
-            }
-            ActionChip("CLEAR", Modifier.weight(0.8f)) {
-                PowerEngine.clearLog(context)
-                refreshNow()
-            }
-        }
-
-        if (showLog) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ObsidianTokens.Panel)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+        // BYPASS STABILITY CARD
+        SectionTitle("Bypass Stability")
+        InstrumentCard {
+            ToggleRow(
+                title = "One UI anti-shift lock",
+                subtitle = "Blocks ~19s resets \u00B7 Blocked: ${state.blockedResets}",
+                checked = state.antiShiftEnabled,
+                accent = ObsidianTokens.PhosphorGreen
             ) {
-                Text(
-                    text = logText.ifBlank { "No events recorded yet. Run SELF-TEST or switch modes." },
-                    style = ObsidianTokens.MonoCaption,
-                    color = ObsidianTokens.TextSecondary
-                )
+                PowerEngine.setAntiShiftEnabled(context, it)
+                refreshAsync()
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Auto-heal PMIC dropout",
+                subtitle = "Bounded 0 \u2192 4s \u2192 1 pulse \u00B7 Heals: ${state.healCount}",
+                checked = state.autoHealEnabled,
+                accent = ObsidianTokens.PhosphorGreen
+            ) {
+                PowerEngine.setAutoHealEnabled(context, it)
+                refreshAsync()
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Restore 45W on unplug",
+                subtitle = "Safely exits bypass after 3s disconnect debounce",
+                checked = state.restoreOnUnplug,
+                accent = ObsidianTokens.AerospaceOrange
+            ) {
+                PowerEngine.setRestoreOnUnplug(context, it)
+                refreshAsync()
             }
         }
 
+        // AUTOMATION & CHARGE CAPS CARD
+        SectionTitle("Automation & Charge Caps")
+        InstrumentCard {
+            ToggleRow(
+                title = "Auto-bypass at threshold",
+                subtitle = "Engages PD Bypass automatically at ${state.autoBypassPct}%",
+                checked = state.autoBypassEnabled,
+                accent = ObsidianTokens.PhosphorGreen
+            ) {
+                PowerEngine.setAutoBypassEnabled(context, it)
+                PowerKeeperService.sync(context, state.mode, state.plugged)
+                refreshAsync()
+            }
+            StepperRow(
+                label = "Trigger level",
+                valueText = "${state.autoBypassPct}%",
+                onMinus = { PowerEngine.setAutoBypassPct(context, state.autoBypassPct - 5); refreshAsync() },
+                onPlus = { PowerEngine.setAutoBypassPct(context, state.autoBypassPct + 5); refreshAsync() }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Hard charge ceiling",
+                subtitle = "Latches bypass at ${state.hardCapPct}% battery",
+                checked = state.hardCapEnabled,
+                accent = ObsidianTokens.CollimatedAmber
+            ) {
+                PowerEngine.setHardCapEnabled(context, it)
+                PowerKeeperService.sync(context, state.mode, state.plugged)
+                refreshAsync()
+            }
+            StepperRow(
+                label = "Ceiling level",
+                valueText = "${state.hardCapPct}%",
+                onMinus = { PowerEngine.setHardCapPct(context, state.hardCapPct - 1); refreshAsync() },
+                onPlus = { PowerEngine.setHardCapPct(context, state.hardCapPct + 1); refreshAsync() }
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            StepperRow(
+                label = "USB reverse-charge floor guard",
+                valueText = if (state.floorGuardPct == 0) "OFF" else "${state.floorGuardPct}%",
+                onMinus = { PowerEngine.setFloorGuardPct(context, state.floorGuardPct - 5); refreshAsync() },
+                onPlus = { PowerEngine.setFloorGuardPct(context, state.floorGuardPct + 5); refreshAsync() }
+            )
+        }
+
+        // DIAGNOSTICS & ENGINE LOG CARD
+        SectionTitle("Diagnostics & Engine Log")
+        InstrumentCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionPill("Self-Test", Modifier.weight(1f), primary = true) {
+                    scope.launch {
+                        val (result, updated, log) = withContext(Dispatchers.IO) {
+                            val r = PowerEngine.runSelfTest(context)
+                            Triple(r, PowerEngine.sample(context, autoHealUnplugged = false), PowerEngine.getLog(context))
+                        }
+                        state = updated
+                        logText = log
+                        feedbackBanner = result
+                        feedbackIsError = !result.contains("PASS")
+                    }
+                }
+                ActionPill(if (showLog) "Hide Log" else "Log", Modifier.weight(0.85f)) {
+                    showLog = !showLog
+                    refreshAsync()
+                }
+                ActionPill("Copy", Modifier.weight(0.75f)) {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("PowerTile Log", PowerEngine.getLog(context)))
+                    feedbackBanner = "Engine log copied to clipboard"
+                    feedbackIsError = false
+                }
+                ActionPill("Clear", Modifier.weight(0.75f)) {
+                    PowerEngine.clearLog(context)
+                    refreshAsync()
+                }
+            }
+
+            if (showLog) {
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianTokens.Chassis.copy(alpha = 0.65f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = logText.ifBlank { "No events recorded yet. Tap Self-Test or switch modes." },
+                        style = ObsidianTokens.MonoCaption,
+                        color = ObsidianTokens.TextSecondary
+                    )
+                }
+            }
+        }
+
+        // FOOTER FLAGS
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "FLAGS pt=${state.passThroughFlag} sfc=${state.sfcFlag} afc=${state.afcFlag} prot=${state.protectBatteryFlag}",
+                text = "pt=${state.passThroughFlag}  sfc=${state.sfcFlag}  afc=${state.afcFlag}  prot=${state.protectBatteryFlag}",
                 style = ObsidianTokens.MonoCaption,
                 color = ObsidianTokens.TextMuted
             )
-            Text(text = "vc=610", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
+            Text(text = "vc=620", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
         }
     }
 }
 
 @Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        style = ObsidianTokens.MonoCaption.copy(fontWeight = FontWeight.Bold),
-        color = ObsidianTokens.TextMuted,
+private fun InstrumentCard(content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(shape)
             .background(ObsidianTokens.Panel)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .border(1.dp, ObsidianTokens.Hairline, shape),
+        content = content
     )
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(
+        text = title.uppercase(),
+        style = ObsidianTokens.UiSection,
+        color = ObsidianTokens.TextMuted,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
+}
+
+@Composable
+private fun BatteryGaugeRing(levelPct: Int, accent: Color) {
+    Box(modifier = Modifier.size(72.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 5.5.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = Size(size.width - stroke, size.height - stroke)
+            drawArc(
+                color = ObsidianTokens.Hairline,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            val sweep = (levelPct.coerceIn(0, 100) / 100f) * 360f
+            drawArc(
+                color = accent,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "$levelPct%",
+                style = ObsidianTokens.MonoMetric.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                color = ObsidianTokens.TextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeVectorIcon(mode: PowerMode, color: Color) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (mode) {
+            PowerMode.FAST_45W -> {
+                val bolt = Path().apply {
+                    moveTo(w * 0.56f, h * 0.08f)
+                    lineTo(w * 0.22f, h * 0.54f)
+                    lineTo(w * 0.48f, h * 0.54f)
+                    lineTo(w * 0.42f, h * 0.92f)
+                    lineTo(w * 0.78f, h * 0.44f)
+                    lineTo(w * 0.52f, h * 0.44f)
+                    close()
+                }
+                drawPath(bolt, color = color, style = stroke)
+            }
+            PowerMode.BYPASS_PPS -> {
+                // Direct rail bypass: straight rail with bypass loop arrow
+                drawLine(color, Offset(w * 0.10f, h * 0.50f), Offset(w * 0.90f, h * 0.50f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.68f, h * 0.28f), Offset(w * 0.90f, h * 0.50f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.68f, h * 0.72f), Offset(w * 0.90f, h * 0.50f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(color = color, radius = 2.6.dp.toPx(), center = Offset(w * 0.26f, h * 0.50f))
+            }
+            PowerMode.ECO_15W -> {
+                // Cool thermal / eco shield wave
+                val arc = Path().apply {
+                    moveTo(w * 0.20f, h * 0.74f)
+                    cubicTo(w * 0.20f, h * 0.25f, w * 0.52f, h * 0.16f, w * 0.84f, h * 0.18f)
+                    cubicTo(w * 0.80f, h * 0.56f, w * 0.62f, h * 0.80f, w * 0.20f, h * 0.74f)
+                }
+                drawPath(arc, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.20f, h * 0.78f), Offset(w * 0.56f, h * 0.44f), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+    }
 }
 
 @Composable
 private fun TelemetryCell(label: String, value: String, valueColor: Color = ObsidianTokens.TextPrimary) {
     Column {
-        Text(text = label, style = ObsidianTokens.MonoCaption.copy(fontSize = 10.sp), color = ObsidianTokens.TextMuted)
-        Spacer(modifier = Modifier.height(2.dp))
+        Text(text = label, style = ObsidianTokens.UiSub.copy(fontSize = 11.sp), color = ObsidianTokens.TextMuted)
+        Spacer(modifier = Modifier.height(3.dp))
         Text(text = value, style = ObsidianTokens.MonoMetric.copy(fontSize = 14.sp), color = valueColor)
     }
 }
 
 @Composable
-private fun ActionChip(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ActionPill(label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(ObsidianTokens.Panel)
-            .border(0.5.dp, ObsidianTokens.Hairline, RoundedCornerShape(6.dp))
+            .height(40.dp)
+            .clip(shape)
+            .background(if (primary) ObsidianTokens.PhosphorGreen.copy(alpha = 0.15f) else ObsidianTokens.Elevated)
+            .border(
+                1.dp,
+                if (primary) ObsidianTokens.PhosphorGreen.copy(alpha = 0.55f) else ObsidianTokens.Hairline,
+                shape
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = label, style = ObsidianTokens.MonoCaption.copy(fontWeight = FontWeight.Bold), color = ObsidianTokens.TextPrimary)
+        Text(
+            text = label,
+            style = ObsidianTokens.UiButton,
+            color = if (primary) ObsidianTokens.PhosphorGreen else ObsidianTokens.TextPrimary
+        )
     }
 }
 
@@ -520,14 +713,14 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(text = title, style = ObsidianTokens.MonoMetric.copy(fontSize = 14.sp), color = ObsidianTokens.TextPrimary)
+            Text(text = title, style = ObsidianTokens.UiBody, color = ObsidianTokens.TextPrimary)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(text = subtitle, style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextSecondary)
+            Text(text = subtitle, style = ObsidianTokens.UiSub, color = ObsidianTokens.TextSecondary)
         }
         Switch(
             checked = checked,
@@ -536,7 +729,7 @@ private fun ToggleRow(
                 checkedThumbColor = ObsidianTokens.Chassis,
                 checkedTrackColor = accent,
                 uncheckedThumbColor = ObsidianTokens.TextSecondary,
-                uncheckedTrackColor = ObsidianTokens.ActiveModule,
+                uncheckedTrackColor = ObsidianTokens.Elevated,
                 uncheckedBorderColor = ObsidianTokens.Hairline
             )
         )
@@ -548,35 +741,39 @@ private fun StepperRow(label: String, valueText: String, onMinus: () -> Unit, on
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(ObsidianTokens.Panel)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextSecondary)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = label, style = ObsidianTokens.UiSub, color = ObsidianTokens.TextSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(ObsidianTokens.ActiveModule)
-                    .border(0.5.dp, ObsidianTokens.Hairline, RoundedCornerShape(6.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianTokens.Elevated)
+                    .border(1.dp, ObsidianTokens.Hairline, RoundedCornerShape(10.dp))
                     .clickable(onClick = onMinus),
                 contentAlignment = Alignment.Center
             ) {
-                Text("-", style = ObsidianTokens.MonoMetric, color = ObsidianTokens.TextPrimary)
+                Text("\u2212", style = ObsidianTokens.MonoMetric.copy(fontSize = 18.sp), color = ObsidianTokens.TextPrimary)
             }
-            Text(text = valueText, style = ObsidianTokens.MonoMetric, color = ObsidianTokens.TextPrimary)
+            Text(
+                text = valueText,
+                style = ObsidianTokens.MonoMetric,
+                color = ObsidianTokens.TextPrimary,
+                modifier = Modifier.width(46.dp)
+            )
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(ObsidianTokens.ActiveModule)
-                    .border(0.5.dp, ObsidianTokens.Hairline, RoundedCornerShape(6.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianTokens.Elevated)
+                    .border(1.dp, ObsidianTokens.Hairline, RoundedCornerShape(10.dp))
                     .clickable(onClick = onPlus),
                 contentAlignment = Alignment.Center
             ) {
-                Text("+", style = ObsidianTokens.MonoMetric, color = ObsidianTokens.TextPrimary)
+                Text("+", style = ObsidianTokens.MonoMetric.copy(fontSize = 18.sp), color = ObsidianTokens.TextPrimary)
             }
         }
     }
