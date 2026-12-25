@@ -167,7 +167,7 @@ private fun PowerConsoleScreen(
         PowerEngine.bridge(context).connectAsync()
         while (true) {
             val (s, log) = withContext(Dispatchers.IO) {
-                PowerEngine.sample(context, autoHealUnplugged = true) to PowerEngine.getLog(context)
+                PowerEngine.sample(context, autoHealUnplugged = false) to PowerEngine.getLog(context)
             }
             state = s
             logText = log
@@ -564,7 +564,7 @@ private fun PowerConsoleScreen(
                 style = ObsidianTokens.MonoCaption,
                 color = ObsidianTokens.TextMuted
             )
-            Text(text = "vc=620", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
+            Text(text = "vc=621", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
         }
     }
 }

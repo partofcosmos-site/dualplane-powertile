@@ -18,7 +18,7 @@ class PowerModeTileService : TileService() {
         super.onStartListening()
         PowerEngine.bridge(this).connectAsync()
         io.execute {
-            val st = PowerEngine.sample(this, autoHealUnplugged = true)
+            val st = PowerEngine.sample(this, autoHealUnplugged = false)
             main.post { applyToTile(st) }
         }
     }
