@@ -1,6 +1,8 @@
 package com.dualplane.powertile
 
+import android.content.ComponentName
 import android.content.Context
+import android.service.quicksettings.TileService
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
@@ -263,6 +265,7 @@ object PowerEngine {
         }
         log(context, "APPLY ${mode.code} ($reason) \u2192 ${if (ok) "OK" else "FAIL"} via ${client.activeBackend().label}")
         PowerWidgetProvider.updateAll(context)
+        runCatching { TileService.requestListeningState(context, ComponentName(context, PowerModeTileService::class.java)) }
         return ok
     }
 

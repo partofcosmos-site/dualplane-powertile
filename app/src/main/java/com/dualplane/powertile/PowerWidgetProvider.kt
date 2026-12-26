@@ -59,8 +59,14 @@ class PowerWidgetProvider : AppWidgetProvider() {
 
         private fun buildViews(context: Context, st: PowerState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_powertile)
-            views.setTextViewText(R.id.widget_watts, "%.1f W".format(st.watts))
-            views.setTextViewText(R.id.widget_status, "%s \u00B7 %.1f\u00B0C".format(st.mode.shortLabel, st.tempC))
+            views.setTextViewText(R.id.widget_watts, "%.1f W \u00B7 %d%%".format(st.watts, st.levelPct))
+            val statusTag = when {
+                st.thermalShieldActive -> "THERMAL"
+                st.weakAdapterDrain -> "WEAK"
+                st.stageBActive -> "STAGE B"
+                else -> st.mode.shortLabel
+            }
+            views.setTextViewText(R.id.widget_status, "%s \u00B7 %.1f\u00B0C".format(statusTag, st.tempC))
             views.setTextViewText(R.id.widget_toggle_btn, if (st.mode == PowerMode.BYPASS_PPS) "45W SFC" else "BYPASS")
             views.setTextColor(R.id.widget_toggle_btn, if (st.mode == PowerMode.BYPASS_PPS) 0xFFFF5500.toInt() else 0xFF00E575.toInt())
 

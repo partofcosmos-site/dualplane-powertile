@@ -83,7 +83,7 @@ class PowerBridgeService : Service() {
     private val binder = object : IPowerBridge.Stub() {
         override fun ping(): Int {
             if (!verifyCaller()) throw SecurityException("Unauthorized bridge caller")
-            return 630
+            return 640
         }
 
         override fun writeSystemInt(key: String?, value: Int): Boolean {

@@ -244,7 +244,7 @@ private fun PowerConsoleScreen(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "v6.3 \u00B7 ${state.bridgeBackend.label}",
+                    text = "v6.4 \u00B7 ${state.bridgeBackend.label}",
                     style = ObsidianTokens.MonoCaption,
                     color = if (bridgeOk) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
                 )
@@ -396,6 +396,7 @@ private fun PowerConsoleScreen(
                             .clickable {
                                 scope.launch {
                                     val fixed = withContext(Dispatchers.IO) {
+                                        PowerEngine.markSelfWrite()
                                         PowerEngine.bridge(context).writeGlobalInt("protect_battery", 0)
                                     }
                                     if (fixed) {

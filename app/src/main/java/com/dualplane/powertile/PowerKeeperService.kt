@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
@@ -46,6 +48,13 @@ class PowerKeeperService : Service() {
 
     private lateinit var observer: ContentObserver
 
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            workerHandler.post { evaluate("power-event") }
+            workerHandler.postDelayed({ evaluate("power-debounce") }, 3200L)
+        }
+    }
+
     private val watchdog = object : Runnable {
         override fun run() {
             evaluate("watchdog")
@@ -78,6 +87,11 @@ class PowerKeeperService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         contentResolver.registerContentObserver(Settings.System.getUriFor("pass_through"), false, observer)
+        val pFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        runCatching { registerReceiver(powerReceiver, pFilter) }
         workerHandler.postDelayed(watchdog, 15_000L)
     }
 
@@ -176,7 +190,14 @@ class PowerKeeperService : Service() {
             return
         }
 
-        updateNotification("%s \u00B7 %.1fW \u00B7 %.1f\u00B0C \u00B7 %d%%".format(st.mode.shortLabel, st.watts, st.tempC, st.levelPct))
+        val tag = when {
+            st.thermalShieldActive -> "Thermal Shield"
+            st.weakAdapterDrain -> "Weak Adapter"
+            st.stageBActive -> "Stage B Hold"
+            else -> st.mode.shortLabel
+        }
+        updateNotification("%s \u00B7 %.1fW \u00B7 %.1f\u00B0C \u00B7 %d%%".format(tag, st.watts, st.tempC, st.levelPct))
+        PowerWidgetProvider.updateAll(this)
     }
 
     private fun runToggleHeal() {
@@ -196,6 +217,7 @@ class PowerKeeperService : Service() {
 
     private fun runOffReleasePulse() {
         PowerEngine.log(this, "OFF-RELEASE pulse (1 \u2192 6s \u2192 0)")
+        PowerEngine.markSelfWrite()
         PowerEngine.bridge(this).writeSystemInt("pass_through", 1)
         workerHandler.postDelayed({
             PowerEngine.applyMode(this, PowerMode.FAST_45W, "off-release-done")
@@ -224,6 +246,7 @@ class PowerKeeperService : Service() {
     override fun onDestroy() {
         workerHandler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(observer) }
+        runCatching { unregisterReceiver(powerReceiver) }
         updateWiredWakeLock(false)
         workerThread.quitSafely()
         super.onDestroy()

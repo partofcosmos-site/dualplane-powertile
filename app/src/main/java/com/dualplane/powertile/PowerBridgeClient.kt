@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 enum class BridgeBackend(val label: String) {
-    HELPER_AIDL("HELPER v600"),
+    HELPER_AIDL("HELPER v640"),
     DIRECT_SYSTEM("DIRECT SYS"),
     UNAVAILABLE("NO BRIDGE")
 }

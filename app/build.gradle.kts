@@ -12,8 +12,8 @@ android {
         applicationId = "com.dualplane.powertile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 630
-        versionName = "6.3.0"
+        versionCode = 640
+        versionName = "6.4.0"
         vectorDrawables { useSupportLibrary = false }
     }
 
