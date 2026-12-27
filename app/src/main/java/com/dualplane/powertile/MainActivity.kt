@@ -1,4 +1,4 @@
-﻿package com.dualplane.powertile
+package com.dualplane.powertile
 
 import android.app.StatusBarManager
 import android.content.ClipData
@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
                 PowerConsoleScreen(
                     onPinPowerTile = { requestPinTile(PowerModeTileService::class.java, "Power Mode", R.drawable.ic_qs_bypass) },
                     onPinUsbTile = { requestPinTile(UsbReverseTileService::class.java, "USB Reverse", R.drawable.ic_qs_usb_reverse) },
+                    onPinNotifTile = { requestPinTile(NotifPopupTileService::class.java, "Notif Pop-Up", R.drawable.ic_qs_bypass) },
                     onOpenUsbRole = { openUsbRoleSettings() },
                     onOpenBatteryProtect = { openBatteryProtectSettings() }
                 )
@@ -131,6 +133,7 @@ class MainActivity : ComponentActivity() {
 private fun PowerConsoleScreen(
     onPinPowerTile: () -> Unit,
     onPinUsbTile: () -> Unit,
+    onPinNotifTile: () -> Unit,
     onOpenUsbRole: () -> Unit,
     onOpenBatteryProtect: () -> Unit
 ) {
@@ -244,7 +247,7 @@ private fun PowerConsoleScreen(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = "v6.4 \u00B7 ${state.bridgeBackend.label}",
+                    text = "v6.8 \u00B7 ${state.bridgeBackend.label}",
                     style = ObsidianTokens.MonoCaption,
                     color = if (bridgeOk) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
                 )
@@ -524,6 +527,90 @@ private fun PowerConsoleScreen(
             )
         }
 
+        // NOTIFICATION-TO-POP-UP DEFAULT CARD
+        var notifTick by remember { mutableIntStateOf(0) }
+        val notifMode = remember(notifTick) { NotifPopupPrefs.getMode(context) }
+        val smartBanner = remember(notifTick) { NotifPopupPrefs.isSmartBannerEnabled(context) }
+        val interceptShade = remember(notifTick) { NotifPopupPrefs.isInterceptShadeEnabled(context) }
+        val listenerOk = remember(notifTick) { NotifPopupEngine.isNotificationListenerEnabled(context) }
+        val overlayOk = remember(notifTick) { NotifPopupEngine.isOverlayPermissionGranted(context) }
+        val lastNotifEvt = remember(notifTick) { NotifPopupPrefs.getLastEvent(context) }
+        val popCount = remember(notifTick) { NotifPopupPrefs.getPopupCount(context) }
+        val fullCount = remember(notifTick) { NotifPopupPrefs.getFullCount(context) }
+
+        SectionTitle("Notification Pop-Up Default")
+        InstrumentCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NotifOpenMode.entries.forEach { m ->
+                    ActionPill(
+                        label = m.shortLabel,
+                        modifier = Modifier.weight(1f),
+                        primary = notifMode == m
+                    ) {
+                        NotifPopupPrefs.setMode(context, m)
+                        if (m == NotifOpenMode.OFF) NotifPopupOverlayHud.dismiss()
+                        notifTick++
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Smart Pop-Up Banner",
+                subtitle = "Tap notification = Freeform Pop-Up (default) \u00B7 tap Full = Full Screen",
+                checked = smartBanner,
+                accent = ObsidianTokens.PhosphorGreen
+            ) {
+                NotifPopupPrefs.setSmartBannerEnabled(context, it)
+                notifTick++
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            ToggleRow(
+                title = "Intercept Notification Shade Taps",
+                subtitle = "Converts native shade taps to Pop-Up with 1-tap Expand Full pill",
+                checked = interceptShade,
+                accent = ObsidianTokens.PhosphorGreen
+            ) {
+                NotifPopupPrefs.setInterceptShadeEnabled(context, it)
+                notifTick++
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(
+                    text = "Listener: ${if (listenerOk) "BOUND" else "GRANT"}  \u00B7  Overlay: ${if (overlayOk) "READY" else "GRANT"}  \u00B7  Pop-Ups: $popCount  \u00B7  Full: $fullCount",
+                    style = ObsidianTokens.MonoCaption,
+                    color = if (listenerOk && overlayOk) ObsidianTokens.PhosphorGreen else ObsidianTokens.CollimatedAmber
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = lastNotifEvt,
+                    style = ObsidianTokens.UiSub,
+                    color = ObsidianTokens.TextSecondary
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionPill("Pin Notif Tile", Modifier.weight(1f), primary = true) { onPinNotifTile() }
+                if (!listenerOk) {
+                    ActionPill("Grant Listener", Modifier.weight(1f)) {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                    }
+                } else if (!overlayOk) {
+                    ActionPill("Grant Overlay", Modifier.weight(1f)) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
                 // ON-DEMAND ACCESSIBILITY (DEX TURBO) CARD
         var a11yRefreshTick by remember { mutableIntStateOf(0) }
         val autoArmOn = remember(a11yRefreshTick) { A11yOnDemandEngine.isAutoArmEnabled(context) }
@@ -626,7 +713,7 @@ private fun PowerConsoleScreen(
                 style = ObsidianTokens.MonoCaption,
                 color = ObsidianTokens.TextMuted
             )
-            Text(text = "vc=621", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
+            Text(text = "vc=680", style = ObsidianTokens.MonoCaption, color = ObsidianTokens.TextMuted)
         }
     }
 }
