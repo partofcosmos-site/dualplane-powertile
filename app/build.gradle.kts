@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -12,8 +12,8 @@ android {
         applicationId = "com.dualplane.powertile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 670
-        versionName = "6.7.0"
+        versionCode = 680
+        versionName = "6.8.0"
         vectorDrawables { useSupportLibrary = false }
     }
 
@@ -63,4 +63,3 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }
-
