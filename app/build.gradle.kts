@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -12,8 +12,8 @@ android {
         applicationId = "com.dualplane.powertile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 650
-        versionName = "6.5.0"
+        versionCode = 660
+        versionName = "6.6.0"
         vectorDrawables { useSupportLibrary = false }
     }
 
@@ -61,4 +61,3 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
 }
-

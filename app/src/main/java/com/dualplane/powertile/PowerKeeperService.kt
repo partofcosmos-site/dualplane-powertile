@@ -1,4 +1,4 @@
-﻿package com.dualplane.powertile
+package com.dualplane.powertile
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,13 +11,13 @@ import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
-import kotlin.math.abs
 
 class PowerKeeperService : Service() {
 
@@ -27,6 +27,7 @@ class PowerKeeperService : Service() {
     private var lastHealAtMs = 0L
     private var unpluggedSinceMs = 0L
     private var wiredWakeLock: PowerManager.WakeLock? = null
+    private var inputManager: InputManager? = null
 
     private fun updateWiredWakeLock(plugged: Boolean) {
         if (plugged) {
@@ -48,6 +49,18 @@ class PowerKeeperService : Service() {
 
     private lateinit var observer: ContentObserver
 
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            workerHandler.post { runCatching { SPenKeyboardArbiter.reconcile(this@PowerKeeperService) } }
+        }
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            workerHandler.post { runCatching { SPenKeyboardArbiter.reconcile(this@PowerKeeperService) } }
+        }
+        override fun onInputDeviceChanged(deviceId: Int) {
+            workerHandler.post { runCatching { SPenKeyboardArbiter.reconcile(this@PowerKeeperService) } }
+        }
+    }
+
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             workerHandler.post { evaluate("power-event") }
@@ -55,7 +68,7 @@ class PowerKeeperService : Service() {
         }
     }
 
-        private val a11yWatcher = object : Runnable {
+    private val a11yWatcher = object : Runnable {
         override fun run() {
             runCatching { A11yOnDemandEngine.tickAutoArm(this@PowerKeeperService) }
             workerHandler.postDelayed(this, 3_000L)
@@ -67,6 +80,10 @@ class PowerKeeperService : Service() {
             evaluate("watchdog")
             workerHandler.postDelayed(this, 15_000L)
         }
+    }
+
+    private fun shouldStayAliveForArbiters(): Boolean {
+        return A11yOnDemandEngine.isAutoArmEnabled(this) || SPenKeyboardArbiter.isAutoMode(this)
     }
 
     override fun onCreate() {
@@ -87,7 +104,7 @@ class PowerKeeperService : Service() {
             NotificationChannel(CHANNEL_ID, "PowerTile Keeper", NotificationManager.IMPORTANCE_LOW)
                 .apply { setShowBadge(false) }
         )
-        val notif = buildNotification("Monitoring PPS bypass & charge caps")
+        val notif = buildNotification("Monitoring DeX A11y, S Pen & PPS bypass")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -99,6 +116,9 @@ class PowerKeeperService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         runCatching { registerReceiver(powerReceiver, pFilter) }
+        inputManager = getSystemService(InputManager::class.java)
+        runCatching { inputManager?.registerInputDeviceListener(inputDeviceListener, workerHandler) }
+        workerHandler.post { runCatching { SPenKeyboardArbiter.reconcile(this@PowerKeeperService) } }
         workerHandler.postDelayed(watchdog, 15_000L)
         workerHandler.postDelayed(a11yWatcher, 3_000L)
     }
@@ -129,7 +149,12 @@ class PowerKeeperService : Service() {
                 if (st.passThroughFlag == 1 || PowerEngine.isStageBActive(this)) {
                     PowerEngine.applyMode(this, PowerMode.FAST_45W, "unplug-restore")
                 }
-                stopSelf()
+                if (!shouldStayAliveForArbiters()) {
+                    stopSelf()
+                } else {
+                    val spenTag = if (SPenKeyboardArbiter.isStylusHandwritingOn(this)) "S Pen Write" else "Type Guard"
+                    updateNotification("DeX A11y & $spenTag active (battery)")
+                }
             }
             return
         } else {
@@ -163,7 +188,12 @@ class PowerKeeperService : Service() {
 
         val desired = PowerEngine.getDesiredMode(this)
         if (desired != PowerMode.BYPASS_PPS && !PowerEngine.isAutoBypassEnabled(this) && !PowerEngine.isHardCapEnabled(this)) {
-            stopSelf()
+            if (!shouldStayAliveForArbiters()) {
+                stopSelf()
+            } else {
+                val spenTag = if (SPenKeyboardArbiter.isStylusHandwritingOn(this)) "S Pen Write" else "Type Guard"
+                updateNotification("DeX A11y & $spenTag active \u00B7 %d%%".format(st.levelPct))
+            }
             return
         }
 
@@ -229,7 +259,7 @@ class PowerKeeperService : Service() {
         PowerEngine.bridge(this).writeSystemInt("pass_through", 1)
         workerHandler.postDelayed({
             PowerEngine.applyMode(this, PowerMode.FAST_45W, "off-release-done")
-            stopSelf()
+            if (!shouldStayAliveForArbiters()) stopSelf()
         }, 6000L)
     }
 
@@ -255,6 +285,7 @@ class PowerKeeperService : Service() {
         workerHandler.removeCallbacksAndMessages(null)
         runCatching { contentResolver.unregisterContentObserver(observer) }
         runCatching { unregisterReceiver(powerReceiver) }
+        runCatching { inputManager?.unregisterInputDeviceListener(inputDeviceListener) }
         updateWiredWakeLock(false)
         workerThread.quitSafely()
         super.onDestroy()
@@ -269,12 +300,14 @@ class PowerKeeperService : Service() {
         const val ACTION_OFF_PULSE = "com.dualplane.powertile.OFF_PULSE"
 
         fun sync(context: Context, mode: PowerMode, plugged: Boolean) {
-            val needKeeper = A11yOnDemandEngine.isAutoArmEnabled(context) || (plugged && (
-                mode == PowerMode.BYPASS_PPS ||
-                    PowerEngine.isAutoBypassEnabled(context) ||
-                    PowerEngine.isHardCapEnabled(context) ||
-                    PowerEngine.isThermalShieldEnabled(context)
-                ))
+            val needKeeper = A11yOnDemandEngine.isAutoArmEnabled(context) ||
+                SPenKeyboardArbiter.isAutoMode(context) ||
+                (plugged && (
+                    mode == PowerMode.BYPASS_PPS ||
+                        PowerEngine.isAutoBypassEnabled(context) ||
+                        PowerEngine.isHardCapEnabled(context) ||
+                        PowerEngine.isThermalShieldEnabled(context)
+                    ))
             if (needKeeper) {
                 runCatching { context.startForegroundService(Intent(context, PowerKeeperService::class.java)) }
             } else {
@@ -283,4 +316,3 @@ class PowerKeeperService : Service() {
         }
     }
 }
-
