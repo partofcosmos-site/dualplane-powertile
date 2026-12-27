@@ -1,1 +1,7 @@
--keep class com.dualplane.powertile.bridge.** { *; }
+﻿-keep class com.dualplane.powertile.bridge.** { *; }
+
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**
+

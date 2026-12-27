@@ -1,4 +1,4 @@
-package com.dualplane.powertile
+﻿package com.dualplane.powertile
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,6 +13,7 @@ class BootReceiver : BroadcastReceiver() {
             Executors.newSingleThreadExecutor().execute {
                 try {
                     PowerEngine.applyMode(context, PowerMode.FAST_45W, "boot")
+                    WorkspaceDeskEngine.enforceUniversalFlags(context)
                 } finally {
                     pending.finish()
                 }
