@@ -1,4 +1,4 @@
-package com.dualplane.powertile
+﻿package com.dualplane.powertile
 
 import android.app.StatusBarManager
 import android.content.ClipData
@@ -524,6 +524,46 @@ private fun PowerConsoleScreen(
             )
         }
 
+                // ON-DEMAND ACCESSIBILITY (DEX TURBO) CARD
+        var a11yRefreshTick by remember { mutableIntStateOf(0) }
+        val autoArmOn = remember(a11yRefreshTick) { A11yOnDemandEngine.isAutoArmEnabled(context) }
+        val activeA11yCount = remember(a11yRefreshTick) { A11yOnDemandEngine.getActiveCount(context) }
+        SectionTitle("On-Demand Accessibility (DeX Turbo \u00B7 $activeA11yCount active)")
+        InstrumentCard {
+            ToggleRow(
+                title = "Auto-arm on app launch",
+                subtitle = "Enables ClosePaw / OpenCyvis / Noir / Nabla only while open, auto-disarms 30s after",
+                checked = autoArmOn,
+                accent = ObsidianTokens.PhosphorGreen
+            ) { enabled ->
+                A11yOnDemandEngine.setAutoArmEnabled(context, enabled)
+                PowerKeeperService.sync(context, state.mode, state.plugged)
+                a11yRefreshTick++
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ActionPill("Apply Lean DeX Now", Modifier.weight(1f), primary = true) {
+                    A11yOnDemandEngine.applyLeanDexNow(context)
+                    a11yRefreshTick++
+                }
+            }
+            A11yOnDemandEngine.MANAGED_SERVICES.forEach { svc ->
+                val isOn = remember(a11yRefreshTick) { A11yOnDemandEngine.isServiceEnabled(context, svc.component) }
+                HorizontalDivider(thickness = 0.5.dp, color = ObsidianTokens.Hairline)
+                ToggleRow(
+                    title = svc.label,
+                    subtitle = svc.subtitle,
+                    checked = isOn,
+                    accent = ObsidianTokens.AerospaceOrange
+                ) { checked ->
+                    A11yOnDemandEngine.setServiceEnabled(context, svc.component, checked, pinManual = true, key = svc.key)
+                    a11yRefreshTick++
+                }
+            }
+        }
+
         // DIAGNOSTICS & ENGINE LOG CARD
         SectionTitle("Diagnostics & Engine Log")
         InstrumentCard {
@@ -800,3 +840,4 @@ private fun StepperRow(label: String, valueText: String, onMinus: () -> Unit, on
         }
     }
 }
+

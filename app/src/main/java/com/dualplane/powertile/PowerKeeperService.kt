@@ -1,4 +1,4 @@
-package com.dualplane.powertile
+﻿package com.dualplane.powertile
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -55,6 +55,13 @@ class PowerKeeperService : Service() {
         }
     }
 
+        private val a11yWatcher = object : Runnable {
+        override fun run() {
+            runCatching { A11yOnDemandEngine.tickAutoArm(this@PowerKeeperService) }
+            workerHandler.postDelayed(this, 3_000L)
+        }
+    }
+
     private val watchdog = object : Runnable {
         override fun run() {
             evaluate("watchdog")
@@ -93,6 +100,7 @@ class PowerKeeperService : Service() {
         }
         runCatching { registerReceiver(powerReceiver, pFilter) }
         workerHandler.postDelayed(watchdog, 15_000L)
+        workerHandler.postDelayed(a11yWatcher, 3_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -261,12 +269,12 @@ class PowerKeeperService : Service() {
         const val ACTION_OFF_PULSE = "com.dualplane.powertile.OFF_PULSE"
 
         fun sync(context: Context, mode: PowerMode, plugged: Boolean) {
-            val needKeeper = plugged && (
+            val needKeeper = A11yOnDemandEngine.isAutoArmEnabled(context) || (plugged && (
                 mode == PowerMode.BYPASS_PPS ||
                     PowerEngine.isAutoBypassEnabled(context) ||
                     PowerEngine.isHardCapEnabled(context) ||
                     PowerEngine.isThermalShieldEnabled(context)
-                )
+                ))
             if (needKeeper) {
                 runCatching { context.startForegroundService(Intent(context, PowerKeeperService::class.java)) }
             } else {
@@ -275,3 +283,4 @@ class PowerKeeperService : Service() {
         }
     }
 }
+
