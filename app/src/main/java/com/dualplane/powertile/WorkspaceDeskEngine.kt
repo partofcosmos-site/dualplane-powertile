@@ -1,4 +1,4 @@
-﻿package com.dualplane.powertile
+package com.dualplane.powertile
 
 import android.content.Context
 import android.provider.Settings
@@ -11,6 +11,42 @@ data class DeskSnapshot(
 object WorkspaceDeskEngine {
     private const val WMSHELL_PREFIX =
         "dumpsys activity service com.android.systemui/.SystemUIService WMShell"
+    private const val PREF_DESK = "powertile_popup_mode"
+    private const val KEY_PREV_TASKBAR_STYLE = "prev_taskbar_style_type"
+
+    fun isDisplayFreeform(): Boolean {
+        if (!ShizukuShell.hasPermission()) return false
+        val (_, out) = ShizukuShell.exec("cmd window get-display-windowing-mode -d 0", 2000L)
+        return out.contains("freeform", ignoreCase = true)
+    }
+
+    fun setGlobalPopupMode(context: Context, enabled: Boolean): Pair<Boolean, String> {
+        enforceUniversalFlags(context)
+        if (!ShizukuShell.isBinderAlive()) return false to "Start Shizuku"
+        if (!ShizukuShell.hasPermission()) {
+            ShizukuShell.requestPermission()
+            return false to "Grant Shizuku"
+        }
+        val sp = context.applicationContext.getSharedPreferences(PREF_DESK, Context.MODE_PRIVATE)
+        val modeId = if (enabled) 5 else 1
+        val (code, _) = ShizukuShell.exec("cmd window set-display-windowing-mode -d 0 $modeId", 2500L)
+        if (code != 0) return false to "Mode Error"
+
+        if (enabled) {
+            val prevStyle = runCatching {
+                Settings.Global.getInt(context.contentResolver, "taskbar_style_type", 1)
+            }.getOrDefault(1)
+            if (prevStyle != 0) {
+                sp.edit().putInt(KEY_PREV_TASKBAR_STYLE, prevStyle).apply()
+            }
+            ShizukuShell.exec("settings put global task_bar 1; settings put global taskbar_style_type 0", 2000L)
+            return true to "Taskbar Pop-Up"
+        } else {
+            val restoreStyle = sp.getInt(KEY_PREV_TASKBAR_STYLE, 1)
+            ShizukuShell.exec("settings put global taskbar_style_type $restoreStyle", 2000L)
+            return true to "Fullscreen"
+        }
+    }
 
     fun enforceUniversalFlags(context: Context): Boolean {
         val cr = context.contentResolver

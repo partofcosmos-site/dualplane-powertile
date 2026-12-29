@@ -130,15 +130,8 @@ object NotifPopupEngine {
         return Rect(left, top, left + w, top + h)
     }
 
-    fun buildWindowingOptions(windowingMode: Int, bounds: Rect?): ActivityOptions {
+    fun buildCleanBackgroundOptions(): ActivityOptions {
         val opts = ActivityOptions.makeBasic()
-        if (bounds != null) {
-            opts.launchBounds = bounds
-        }
-        runCatching {
-            val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-            m.invoke(opts, windowingMode)
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {
                 opts.setPendingIntentBackgroundActivityStartMode(
@@ -149,59 +142,95 @@ object NotifPopupEngine {
         return opts
     }
 
+    fun buildWindowingOptions(windowingMode: Int, bounds: Rect?): ActivityOptions {
+        val opts = buildCleanBackgroundOptions()
+        if (bounds != null) {
+            opts.launchBounds = bounds
+        }
+        runCatching {
+            val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+            m.invoke(opts, windowingMode)
+        }
+        return opts
+    }
+
     fun launchNotificationInPopup(context: Context, item: CachedNotif, fromBanner: Boolean): Boolean {
         markHandled(item.key)
-        WorkspaceDeskEngine.enforceUniversalFlags(context)
-        val bounds = computeCenteredPopupBounds(context)
-        val opts = buildWindowingOptions(WINDOWING_MODE_FREEFORM, bounds)
-
-        var sentViaPendingIntent = false
-        val pi = item.contentIntent
-        if (pi != null) {
-            sentViaPendingIntent = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    pi.send(opts.toBundle())
-                } else {
-                    pi.send(context, 0, null, null, null, null, opts.toBundle())
-                }
-                true
-            }.onFailure {
-                Log.w(TAG, "PendingIntent freeform send failed for ${item.packageName}: ${it.message}")
-            }.getOrDefault(false)
-        }
-
-        if (!sentViaPendingIntent) {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(item.packageName)
-            if (launchIntent != null) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-                runCatching {
-                    context.startActivity(launchIntent, opts.toBundle())
-                    sentViaPendingIntent = true
-                }.onFailure {
-                    Log.w(TAG, "Fallback startActivity freeform failed: ${it.message}")
-                }
-            }
-        }
+        val appCtx = context.applicationContext
+        val bounds = computeCenteredPopupBounds(appCtx)
 
         if (fromBanner && item.autoCancel) {
             NotifPopupListenerService.cancelByKey(item.key)
         }
 
         io.execute {
+            var temporarilySwitchedDisplay = false
             try {
-                Thread.sleep(220L)
+                WorkspaceDeskEngine.enforceUniversalFlags(appCtx)
+                val hasShizuku = ShizukuShell.hasPermission()
+                val alreadyFreeformDisplay = if (hasShizuku) WorkspaceDeskEngine.isDisplayFreeform() else false
+
+                // Android 17 / One UI 9 drops PendingIntent.send() when freeform launchBounds
+                // are forced on a fullscreen display from a non-system overlay. Flip display
+                // windowing mode to freeform (5) around the clean PendingIntent send, then restore.
+                if (hasShizuku && !alreadyFreeformDisplay) {
+                    val (rc, _) = ShizukuShell.exec("cmd window set-display-windowing-mode -d 0 5", 2000L)
+                    if (rc == 0) temporarilySwitchedDisplay = true
+                }
+
+                val opts = if (hasShizuku) {
+                    buildCleanBackgroundOptions()
+                } else {
+                    buildWindowingOptions(WINDOWING_MODE_FREEFORM, bounds)
+                }
+
+                var sentViaPendingIntent = false
+                val pi = item.contentIntent
+                if (pi != null) {
+                    sentViaPendingIntent = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            pi.send(opts.toBundle())
+                        } else {
+                            pi.send(appCtx, 0, null, null, null, null, opts.toBundle())
+                        }
+                        true
+                    }.onFailure {
+                        Log.w(TAG, "PendingIntent send failed for ${item.packageName}: ${it.message}")
+                    }.getOrDefault(false)
+                }
+
+                if (!sentViaPendingIntent) {
+                    val launchIntent = appCtx.packageManager.getLaunchIntentForPackage(item.packageName)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching {
+                            appCtx.startActivity(launchIntent, opts.toBundle())
+                            sentViaPendingIntent = true
+                        }.onFailure {
+                            Log.w(TAG, "Fallback startActivity failed: ${it.message}")
+                        }
+                    }
+                }
+
+                Thread.sleep(360L)
                 enforceTaskFreeformViaShizuku(item.packageName, bounds, forceRelaunch = !sentViaPendingIntent)
-            } catch (_: Throwable) {
+                NotifPopupPrefs.recordEvent(appCtx, "Pop-Up: ${item.appLabel} (${bounds.width()}x${bounds.height()})", isPopup = true)
+            } catch (t: Throwable) {
+                Log.w(TAG, "launchNotificationInPopup failed: ${t.message}")
+            } finally {
+                if (temporarilySwitchedDisplay) {
+                    runCatching { Thread.sleep(180L) }
+                    ShizukuShell.exec("cmd window set-display-windowing-mode -d 0 1", 2000L)
+                }
             }
         }
-
-        NotifPopupPrefs.recordEvent(context, "Pop-Up: ${item.appLabel} (${bounds.width()}x${bounds.height()})", isPopup = true)
-        return sentViaPendingIntent
+        return true
     }
 
     fun launchNotificationInFullscreen(context: Context, item: CachedNotif, fromBanner: Boolean): Boolean {
         markHandled(item.key)
-        val opts = buildWindowingOptions(WINDOWING_MODE_FULLSCREEN, null)
+        val appCtx = context.applicationContext
+        val opts = buildCleanBackgroundOptions()
 
         var ok = false
         val pi = item.contentIntent
@@ -210,18 +239,18 @@ object NotifPopupEngine {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     pi.send(opts.toBundle())
                 } else {
-                    pi.send(context, 0, null, null, null, null, opts.toBundle())
+                    pi.send(appCtx, 0, null, null, null, null, opts.toBundle())
                 }
                 true
             }.getOrDefault(false)
         }
 
         if (!ok) {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(item.packageName)
+            val launchIntent = appCtx.packageManager.getLaunchIntentForPackage(item.packageName)
             if (launchIntent != null) {
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ok = runCatching {
-                    context.startActivity(launchIntent, opts.toBundle())
+                    appCtx.startActivity(launchIntent, opts.toBundle())
                     true
                 }.getOrDefault(false)
             }
@@ -233,31 +262,33 @@ object NotifPopupEngine {
 
         io.execute {
             if (ShizukuShell.hasPermission()) {
+                runCatching { Thread.sleep(220L) }
                 expandPackageToFullscreenViaShizuku(item.packageName)
             }
         }
 
-        NotifPopupPrefs.recordEvent(context, "Full Screen: ${item.appLabel}", isPopup = false)
+        NotifPopupPrefs.recordEvent(appCtx, "Full Screen: ${item.appLabel}", isPopup = false)
         return ok
     }
 
     fun interceptShadeClickToPopup(context: Context, item: CachedNotif) {
         markHandled(item.key)
-        WorkspaceDeskEngine.enforceUniversalFlags(context)
-        val bounds = computeCenteredPopupBounds(context)
+        val appCtx = context.applicationContext
+        WorkspaceDeskEngine.enforceUniversalFlags(appCtx)
+        val bounds = computeCenteredPopupBounds(appCtx)
         io.execute {
             try {
-                Thread.sleep(180L)
+                Thread.sleep(220L)
                 val converted = enforceTaskFreeformViaShizuku(item.packageName, bounds, forceRelaunch = true)
                 if (!converted) {
                     val opts = buildWindowingOptions(WINDOWING_MODE_FREEFORM, bounds)
-                    val launchIntent = context.packageManager.getLaunchIntentForPackage(item.packageName)
+                    val launchIntent = appCtx.packageManager.getLaunchIntentForPackage(item.packageName)
                     if (launchIntent != null) {
                         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(launchIntent, opts.toBundle()) }
+                        runCatching { appCtx.startActivity(launchIntent, opts.toBundle()) }
                     }
                 }
-                NotifPopupPrefs.recordEvent(context, "Shade->Pop-Up: ${item.appLabel}", isPopup = true)
+                NotifPopupPrefs.recordEvent(appCtx, "Shade->Pop-Up: ${item.appLabel}", isPopup = true)
             } catch (t: Throwable) {
                 Log.w(TAG, "Shade intercept failed: ${t.message}")
             }
@@ -277,11 +308,12 @@ object NotifPopupEngine {
             "dumpsys activity activities | grep -E 'Task\\{|topActivity=|realActivity=|mWindowingMode' | grep -B1 -A2 '$pkg' | head -n 16",
             3000L
         )
+        val hasVisibleTask = dump.contains("visible=true", ignoreCase = true)
         val alreadyFreeform = dump.contains("freeform", ignoreCase = true) || dump.contains("mode=5")
         val taskId = Regex("""#(\d+)""").find(dump)?.groupValues?.get(1)?.toIntOrNull()
         val comp = extractComponent(dump, pkg) ?: findLaunchComponent(pkg)
 
-        if (alreadyFreeform) {
+        if (alreadyFreeform && hasVisibleTask) {
             if (taskId != null) {
                 ShizukuShell.exec(
                     "cmd activity task resize $taskId ${bounds.left} ${bounds.top} ${bounds.right} ${bounds.bottom}",
@@ -291,7 +323,7 @@ object NotifPopupEngine {
             return true
         }
 
-        if ((forceRelaunch || !alreadyFreeform) && comp != null) {
+        if ((forceRelaunch || !alreadyFreeform || !hasVisibleTask) && comp != null) {
             val (code, _) = ShizukuShell.exec("am start --windowingMode 5 -n $comp", 3000L)
             if (taskId != null) {
                 ShizukuShell.exec(
