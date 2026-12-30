@@ -82,8 +82,30 @@ class PowerKeeperService : Service() {
         }
     }
 
+    private fun isNotifPopupGuardActive(): Boolean {
+        return NotifPopupPrefs.getMode(this) != NotifOpenMode.OFF &&
+            NotifPopupEngine.isNotificationListenerEnabled(this)
+    }
+
     private fun shouldStayAliveForArbiters(): Boolean {
-        return A11yOnDemandEngine.isAutoArmEnabled(this) || SPenKeyboardArbiter.isAutoMode(this)
+        return A11yOnDemandEngine.isAutoArmEnabled(this) ||
+            SPenKeyboardArbiter.isAutoMode(this) ||
+            isNotifPopupGuardActive()
+    }
+
+    private fun buildArbiterStatusText(suffix: String): String {
+        val parts = ArrayList<String>(3)
+        if (isNotifPopupGuardActive()) {
+            parts.add("Notif Pop-Up (${NotifPopupPrefs.getMode(this).shortLabel})")
+        }
+        if (A11yOnDemandEngine.isAutoArmEnabled(this)) {
+            parts.add("DeX A11y")
+        }
+        if (SPenKeyboardArbiter.isAutoMode(this)) {
+            parts.add(if (SPenKeyboardArbiter.isStylusHandwritingOn(this)) "S Pen Write" else "Type Guard")
+        }
+        val label = if (parts.isEmpty()) "PowerTile guard" else parts.joinToString(" · ")
+        return "$label · $suffix"
     }
 
     override fun onCreate() {
@@ -104,7 +126,7 @@ class PowerKeeperService : Service() {
             NotificationChannel(CHANNEL_ID, "PowerTile Keeper", NotificationManager.IMPORTANCE_LOW)
                 .apply { setShowBadge(false) }
         )
-        val notif = buildNotification("Monitoring DeX A11y, S Pen & PPS bypass")
+        val notif = buildNotification(buildArbiterStatusText("active"))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -152,9 +174,10 @@ class PowerKeeperService : Service() {
                 if (!shouldStayAliveForArbiters()) {
                     stopSelf()
                 } else {
-                    val spenTag = if (SPenKeyboardArbiter.isStylusHandwritingOn(this)) "S Pen Write" else "Type Guard"
-                    updateNotification("DeX A11y & $spenTag active (battery)")
+                    updateNotification(buildArbiterStatusText("battery"))
                 }
+            } else if (shouldStayAliveForArbiters()) {
+                updateNotification(buildArbiterStatusText("battery"))
             }
             return
         } else {
@@ -191,8 +214,7 @@ class PowerKeeperService : Service() {
             if (!shouldStayAliveForArbiters()) {
                 stopSelf()
             } else {
-                val spenTag = if (SPenKeyboardArbiter.isStylusHandwritingOn(this)) "S Pen Write" else "Type Guard"
-                updateNotification("DeX A11y & $spenTag active \u00B7 %d%%".format(st.levelPct))
+                updateNotification(buildArbiterStatusText("%d%%".format(st.levelPct)))
             }
             return
         }
@@ -300,8 +322,11 @@ class PowerKeeperService : Service() {
         const val ACTION_OFF_PULSE = "com.dualplane.powertile.OFF_PULSE"
 
         fun sync(context: Context, mode: PowerMode, plugged: Boolean) {
+            val notifPopupActive = NotifPopupPrefs.getMode(context) != NotifOpenMode.OFF &&
+                NotifPopupEngine.isNotificationListenerEnabled(context)
             val needKeeper = A11yOnDemandEngine.isAutoArmEnabled(context) ||
                 SPenKeyboardArbiter.isAutoMode(context) ||
+                notifPopupActive ||
                 (plugged && (
                     mode == PowerMode.BYPASS_PPS ||
                         PowerEngine.isAutoBypassEnabled(context) ||
@@ -312,6 +337,25 @@ class PowerKeeperService : Service() {
                 runCatching { context.startForegroundService(Intent(context, PowerKeeperService::class.java)) }
             } else {
                 runCatching { context.stopService(Intent(context, PowerKeeperService::class.java)) }
+            }
+        }
+
+        fun ensureRunningForNotifPopup(context: Context) {
+            val appCtx = context.applicationContext
+            val active = NotifPopupPrefs.getMode(appCtx) != NotifOpenMode.OFF &&
+                NotifPopupEngine.isNotificationListenerEnabled(appCtx)
+            if (active) {
+                runCatching { appCtx.startForegroundService(Intent(appCtx, PowerKeeperService::class.java)) }
+            } else {
+                val needOther = A11yOnDemandEngine.isAutoArmEnabled(appCtx) ||
+                    SPenKeyboardArbiter.isAutoMode(appCtx) ||
+                    PowerEngine.getDesiredMode(appCtx) == PowerMode.BYPASS_PPS ||
+                    PowerEngine.isAutoBypassEnabled(appCtx) ||
+                    PowerEngine.isHardCapEnabled(appCtx) ||
+                    PowerEngine.isThermalShieldEnabled(appCtx)
+                if (!needOther) {
+                    runCatching { appCtx.stopService(Intent(appCtx, PowerKeeperService::class.java)) }
+                }
             }
         }
     }

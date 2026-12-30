@@ -1,6 +1,7 @@
 package com.dualplane.powertile
 
 import android.app.Notification
+import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -12,12 +13,18 @@ class NotifPopupListenerService : NotificationListenerService() {
         super.onListenerConnected()
         instanceRef = WeakReference(this)
         isBound = true
+        PowerKeeperService.ensureRunningForNotifPopup(this)
         Log.i(TAG, "NotifPopupListenerService connected")
     }
 
     override fun onListenerDisconnected() {
         isBound = false
         instanceRef = null
+        if (NotifPopupPrefs.getMode(this) != NotifOpenMode.OFF) {
+            runCatching {
+                requestRebind(ComponentName(this, NotifPopupListenerService::class.java))
+            }
+        }
         super.onListenerDisconnected()
     }
 

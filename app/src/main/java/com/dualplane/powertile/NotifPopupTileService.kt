@@ -40,6 +40,7 @@ class NotifPopupTileService : TileService() {
         if (next == NotifOpenMode.OFF) {
             NotifPopupOverlayHud.dismiss()
         }
+        PowerKeeperService.ensureRunningForNotifPopup(this)
         refreshTile()
     }
 }
